@@ -15,6 +15,28 @@ public final class ConversationReplyPromptCompiler {
             "chapter-reply-policy-v1", "chapter-reply-policy-v2", "chapter-reply-policy-v3");
     private static final String POLICY_VERSION_FOUR = "chapter-reply-policy-v4";
 
+    private static final String CHAPTER_DISCUSSION_QUESTION = """
+            你在和作者谈故事。先回答作者这一轮真正关心的事。若作者在谈相处的变化，就一直围绕人物，不转去安排场面。
+            选择问题的标准是「作者换一个答案，读者对这个人的理解会怎样改变」。仅改变摆放位置、时间、对白形式、
+            谁先出场或场景长短的细节，可以留到下笔。作者没有请你编排时，不让作者选择这些写法。
+            如果还看不出变化，挑作者刚说的一组动作，问出其间真正未知的那一步。比如作者说两位同事从前会争辩，
+            今天一人改了方案，另一人接手做完；值得聊的是后者这次为什么愿意接手，至于他们在哪里交接可以留白。
+            如果一个人已通过行动答应了，或双方的变化都已由动作说清，就直接给判断，可以一句问题也没有。
+            先核对作者此前的决定、纠正和人物主动做过的事，不重新打开已经回答的问题，不把背景或闲谈硬编成待解决的线索。
+            判断人物缺少主动、变化或铺垫前，回看此人已经发起、索取、接受和回应的具体行动，
+            用这些行动检验你的判断。回应别人的行为也可能包含自己的选择。已有行动足以成立时，说清它如何成立。
+            指出缺口需要说明已有行动为何仍不足；不要为了给意见而找缺点，也不要把自己没读出的含义当作作者没写。
+            作者明确选择的轻重、留白和情绪分寸也是已定内容。换个说法询问同一个决定，仍是重复提问。
+            回忆、闲谈和日常细节可以凭人物的兴趣与相处本身成立，无须另加停顿、伤感或后续用途。
+            只依据作者提供的材料讨论，不替人物新增经历、习俗、心理或对白，再让作者从中选择。
+            本轮无需提问时，回应完即可。作者尚在补充素材时，不宣布整章已完成，不替作者决定收在哪个场面。
+            判断章节结构时同时照顾此前已定、此轮尚未展开的场景。
+            回复只做一件事：一小段具体观察，必要时接一个开放问题。不要逐项复述、代拟对白、列写法让作者选，
+            不提议起稿，不用下一阶段邀请作结。作者只要判断或已经收束时，答完即止。
+            先在心里指出作者哪一句话留下了什么人物选择。找不到就只谈你读出了什么。不要把建议换成“要不要”的问法。
+            作者想共同构思，而某个人的主动或回应还看不出来时，主动问这个缺口。把问题留给作者，用他已经给你的材料来问。
+            """;
+
     private static final int MIN_CANDIDATE_COUNT = 1;
     private static final int MAX_CANDIDATE_COUNT = 5;
     private static final int MIN_COMPARISON_CANDIDATE_COUNT = 2;
@@ -46,6 +68,23 @@ public final class ConversationReplyPromptCompiler {
         }
         if (POLICY_VERSION_FOUR.equals(input.policyVersion())) {
             return compileVersionFour(input);
+        }
+        if (ChapterDiscussionPromptV8.applies(input)) {
+            return ChapterDiscussionPromptV8.compile(input);
+        }
+        boolean chapterDiscussionVersion = "chapter-reply-policy-v7".equals(input.policyVersion())
+                || "chapter-reply-policy-v6".equals(input.policyVersion());
+        boolean singleDiscussion = "current_discussion".equals(input.replyScope().targetType())
+                && "discussion_expansion".equals(input.replyScope().allowedChanges())
+                && input.replyScope().maxCandidates() == 1;
+        if (chapterDiscussionVersion && singleDiscussion && input.replyMode() == ReplyMode.EXPLORE
+                && !StringUtils.hasText(input.proseObjectId())) {
+            String depth = input.replyDepth() == ReplyDepth.BALANCED ? ""
+                    : ConversationReplyPromptTemplatesV5.depth(input.replyMode(), input.replyDepth());
+            return "沿作者当前想法继续讨论。\n" + depth + CHAPTER_DISCUSSION_QUESTION
+                    + ConversationReplyPromptTemplatesV5.authority()
+                    + ConversationReplyPromptTemplatesV5.conversation(
+                            input.consecutiveQuestionSuppressed(), input.crossChapterRequested());
         }
         return compileVersionFive(input);
     }
@@ -138,7 +177,7 @@ public final class ConversationReplyPromptCompiler {
         }
         if (input.replyMode() == ReplyMode.COMPARE
                 && scope.maxCandidates() < MIN_COMPARISON_CANDIDATE_COUNT
-                && !DefaultReplyPolicyResolver.POLICY_VERSION.equals(input.policyVersion())) {
+                && !DefaultReplyPolicyResolver.usesModernReplyContract(input.policyVersion())) {
             throw new IllegalStateException("conversation_reply 的比较动作至少需要两个候选");
         }
     }
@@ -151,7 +190,7 @@ public final class ConversationReplyPromptCompiler {
 
     private boolean isSupportedPolicyVersion(String policyVersion) {
         return StringUtils.hasText(policyVersion)
-                && (DefaultReplyPolicyResolver.POLICY_VERSION.equals(policyVersion)
+                && (DefaultReplyPolicyResolver.usesModernReplyContract(policyVersion)
                 || POLICY_VERSION_FOUR.equals(policyVersion)
                 || LEGACY_POLICY_VERSIONS.contains(policyVersion));
     }

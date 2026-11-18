@@ -44,9 +44,28 @@ class ConversationReplyPromptCompilerTest {
                 String prompt = compiler.compile(input(mode, depth, scope(mode)));
 
                 assertThat(prompt).doesNotContain(FORBIDDEN_TERMS.toArray(String[]::new));
-                assertThat(prompt).contains("作者").contains("本轮");
+                assertThat(prompt).contains("作者").containsPattern("本轮|这一轮");
             }
         }
+    }
+
+    @Test
+    void selectsQuestionsForNewChapterExplorationOnly() {
+        var explore = scope(ReplyMode.EXPLORE);
+        String marker = "回应要推进理解";
+        assertThat(compiler.compile(input(ReplyMode.EXPLORE, ReplyDepth.BALANCED, explore,
+                "chapter-reply-policy-v8")))
+                .contains(marker, "已有动作", "不生成正文或催起稿")
+                .doesNotContain("作者换一个答案");
+        assertThat(compiler.compile(input(ReplyMode.EXPLORE, ReplyDepth.BALANCED, explore)))
+                .doesNotContain(marker, "作者换一个答案");
+        assertThat(DefaultReplyPolicyResolver.POLICY_VERSION).isEqualTo("chapter-reply-policy-v5");
+        assertThat(compiler.compile(input(ReplyMode.EXPLORE, ReplyDepth.BALANCED, explore,
+                "chapter-reply-policy-v7"))).contains("作者换一个答案").doesNotContain(marker);
+        assertThat(compiler.compile(input(ReplyMode.EXPLORE, ReplyDepth.BALANCED, explore,
+                "chapter-reply-policy-v5"))).doesNotContain(marker);
+        assertThat(compiler.compile(input(ReplyMode.DRAFT, ReplyDepth.BALANCED, scope(ReplyMode.DRAFT))))
+                .doesNotContain(marker);
     }
 
     @Test

@@ -608,16 +608,13 @@ class ConversationReplyTaskRunnerTest {
         assertThat(request.messages()).extracting(message -> message.role())
                 .containsExactly(LlmRole.SYSTEM, LlmRole.SYSTEM, LlmRole.USER,
                         LlmRole.ASSISTANT, LlmRole.USER);
+        ArgumentCaptor<StoryContextBuildCommand> commandCaptor = ArgumentCaptor.forClass(StoryContextBuildCommand.class);
+        verify(contextBindingService).buildAndAttach(commandCaptor.capture(), any(AiTaskEntity.class));
+        assertThat(commandCaptor.getValue().taskInstruction()).contains("沿作者当前想法继续讨论", "作者换一个答案");
         assertThat(request.messages()).extracting(message -> message.content())
                 .containsExactly(
                         "【必须遵守的规则】只把 AI 输出当作候选。",
-                        "使用自然、直接、容易理解的中文，回应作者当前提出的问题。"
-                                + "本轮沿作者当前想法继续讨论；缺失信息会明显改变回答时再提问。"
-                                + "本轮平衡回答，说明主要依据和直接影响，信息充分后收束。"
-                                + "只沿当前回答方向展开，不在结尾追加多个可选分支。"
-                                + "当前范围是本章正在讨论的问题。"
-                                + "结合当前作品资料理解问题，以作者最新消息为准。"
-                                + "复述作者内容时，保留原有的否定和不确定措辞。",
+                        commandCaptor.getValue().taskInstruction(),
                         "我想让主角先救人。",
                         "可以让救人暴露主角能力。",
                         "讨论本章目标");
@@ -958,6 +955,86 @@ class ConversationReplyTaskRunnerTest {
                 ChapterReplyEvent.delta(2L, 12L, 8L, "可以让车站出现空间错位。"));
         verify(eventPublisher, never()).publishEvent(
                 ChapterReplyEvent.delta(2L, 12L, 8L, "【尚未确认"));
+    }
+
+    @Test
+    void reviewsBeforePublishingAndPersistsOnlyReviewedText() {
+        runReviewedReply("""
+                {"修改":[{"原句":"已经决定起稿。","替换":"还在讨论。","类别":"事实归属",
+                 "说明":"作者只要求讨论","依据":[{"资料":1,"原文":"请讨论本章目标"}]}]}
+                """);
+        ArgumentCaptor<ChapterConversationMessageEntity> message = ArgumentCaptor.forClass(ChapterConversationMessageEntity.class);
+        verify(messageMapper).insert(message.capture());
+        assertThat(message.getValue().getContent()).isEqualTo("还在讨论。");
+        verify(eventPublisher, never()).publishEvent(ChapterReplyEvent.delta(2L, 12L, 8L, "已经决定起稿。"));
+        verify(eventPublisher).publishEvent(ChapterReplyEvent.delta(2L, 12L, 8L, "还在讨论。"));
+    }
+
+    @Test
+    void invalidReviewNeverPublishesOrPersistsUnverifiedDraft() {
+        runReviewedReply("{\"修改\":[{\"原句\":\"不存在的句子\"}]}");
+        verify(messageMapper, never()).insert(any(ChapterConversationMessageEntity.class));
+        verify(eventPublisher, never()).publishEvent(ChapterReplyEvent.delta(2L, 12L, 8L, "已经决定起稿。"));
+    }
+
+    private void runReviewedReply(String review) {
+        runReviewedReply(review, "chapter-reply-policy-v7");
+    }
+
+    @Test
+    void v8KeepsNormalMainBudgetAndUsesOneCombinedReview() {
+        runReviewedReply("{\"修改\":[]}", "chapter-reply-policy-v8");
+        ArgumentCaptor<LlmRequest> requests = ArgumentCaptor.forClass(LlmRequest.class);
+        verify(provider, org.mockito.Mockito.times(2)).stream(requests.capture(), any());
+        assertThat(requests.getAllValues().get(0).options().thinkingEnabled()).isNull();
+        assertThat(requests.getAllValues().get(0).options().maxOutputTokens()).isEqualTo(1536);
+        assertThat(requests.getAllValues().get(1).options().thinkingEnabled()).isTrue();
+        assertThat(requests.getAllValues().get(1).messages().get(1).content())
+                .contains("同时核对事实归属与判断依据").doesNotContain("事实已单独核对");
+    }
+
+    @Test
+    void frozenV7KeepsNonThinkingMainAndTwoReviewStages() {
+        runReviewedReply("{\"修改\":[]}");
+        ArgumentCaptor<LlmRequest> requests = ArgumentCaptor.forClass(LlmRequest.class);
+        verify(provider, org.mockito.Mockito.times(3)).stream(requests.capture(), any());
+        assertThat(requests.getAllValues().get(0).options().thinkingEnabled()).isNull();
+    }
+
+    private void runReviewedReply(String review, String policyVersion) {
+        AiTaskEntity task = task("queued", 0);
+        task.setTaskInputJson("""
+                {"schemaVersion":3,"messageId":11,"conversationId":8,"replyMode":"explore","replyDepth":"balanced",
+                 "replyScope":{"primaryIntent":"explore_direction","targetType":"current_discussion",
+                 "allowedChanges":"discussion_expansion","maxCandidates":1,"allowNewTerms":false},
+                 "controlSource":"message","policyVersion":"chapter-reply-policy-v7",
+                 "contextAuthorityVersion":"story-context-authority-v2","convergenceApplied":false}
+                """.replace("chapter-reply-policy-v7", policyVersion));
+        when(taskMapper.selectById(12L)).thenReturn(task);
+        when(taskMapper.update(any(), any())).thenReturn(1);
+        when(providerFactory.create(any())).thenReturn(provider);
+        when(provider.capabilities()).thenReturn(new LlmProviderCapabilities(true, true, false, 32768, 8192));
+        java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+        org.mockito.Mockito.doAnswer(invocation -> {
+            java.util.function.Consumer<LlmStreamEvent> consumer = invocation.getArgument(1);
+            int index = calls.getAndIncrement();
+            consumer.accept(new LlmStreamEvent.TextDelta(index == 0 ? "已经决定起稿。"
+                    : index == 1 || review.contains("不存在") ? review : "{\"修改\":[]}"));
+            return new CompletedCall();
+        }).when(provider).stream(any(), any());
+        lenient().when(messageMapper.insert(any(ChapterConversationMessageEntity.class))).thenAnswer(invocation -> {
+            ChapterConversationMessageEntity message = invocation.getArgument(0);
+            message.setId(99L);
+            return 1;
+        });
+        new ConversationReplyTaskRunner(taskMapper, messageMapper, userConfigService, providerFactory,
+                new ConversationReplyPersistenceService(taskMapper, messageMapper), eventPublisher,
+                new LlmStreamCallRegistry()).run(12L);
+        assertThat(calls.get()).isBetween(2, 3);
+        ArgumentCaptor<LlmRequest> requests = ArgumentCaptor.forClass(LlmRequest.class);
+        verify(provider, org.mockito.Mockito.times(calls.get())).stream(requests.capture(), any());
+        assertThat(requests.getAllValues().get(1).options().responseFormat()).isEqualTo(LlmResponseFormat.JSON_OBJECT);
+        assertThat(requests.getAllValues().get(1).messages().get(2).role()).isEqualTo(LlmRole.USER);
     }
 
     private ChapterConversationMessageEntity userMessage() {

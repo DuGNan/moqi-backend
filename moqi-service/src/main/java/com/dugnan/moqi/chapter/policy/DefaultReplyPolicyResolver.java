@@ -25,6 +25,13 @@ public class DefaultReplyPolicyResolver implements ReplyPolicyResolver {
 
     public static final String POLICY_VERSION = "chapter-reply-policy-v5";
 
+    /** V6 延续 V5 的交互信封、事实校正与预算契约。 */
+    public static boolean usesModernReplyContract(String version) {
+        return POLICY_VERSION.equals(version) || "chapter-reply-policy-v7".equals(version)
+                || "chapter-reply-policy-v6".equals(version)
+                || ChapterDiscussionPromptV8.POLICY_VERSION.equals(version);
+    }
+
     private static final String SCOPE_CONVERSATION = "conversation";
     private static final String SCOPE_CHAPTER = "chapter";
     private static final String SCOPE_WORK = "work";
