@@ -62,6 +62,10 @@ public final class ConversationReplyPromptCompiler {
      * @return 模型可见的自然中文规则
      */
     public String compile(ConversationReplyTaskInputV1 input) {
+        return compile(input, null);
+    }
+
+    public String compile(ConversationReplyTaskInputV1 input, String authorMessage) {
         validate(input);
         if (LEGACY_POLICY_VERSIONS.contains(input.policyVersion())) {
             return compileLegacy(input);
@@ -71,6 +75,9 @@ public final class ConversationReplyPromptCompiler {
         }
         if (ChapterDiscussionPromptV8.applies(input)) {
             return ChapterDiscussionPromptV8.compile(input);
+        }
+        if (ChapterDiscussionPromptV9.applies(input)) {
+            return ChapterDiscussionPromptV9.compile(input, authorMessage);
         }
         boolean chapterDiscussionVersion = "chapter-reply-policy-v7".equals(input.policyVersion())
                 || "chapter-reply-policy-v6".equals(input.policyVersion());

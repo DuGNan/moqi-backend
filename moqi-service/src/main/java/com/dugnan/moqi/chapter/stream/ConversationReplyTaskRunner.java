@@ -32,7 +32,7 @@ import com.dugnan.moqi.chapter.mapper.AiTaskMapper;
 import com.dugnan.moqi.chapter.mapper.ChapterConversationMessageMapper;
 import com.dugnan.moqi.chapter.policy.ConversationReplyPromptCompiler;
 import com.dugnan.moqi.chapter.policy.ChapterReplyGrounding;
-import com.dugnan.moqi.chapter.policy.ChapterDiscussionPromptV8;
+import com.dugnan.moqi.chapter.policy.ChapterDiscussionPromptV9;
 import com.dugnan.moqi.context.ConservativeTokenEstimator;
 import com.dugnan.moqi.chapter.policy.ConversationReplyTaskInputV1;
 import com.dugnan.moqi.chapter.policy.DefaultReplyPolicyResolver;
@@ -387,7 +387,7 @@ public class ConversationReplyTaskRunner {
         audit.put("generationRequest", state.generationRequest);
         List<Map<String, Object>> stages = new ArrayList<>();
         audit.put("stages", stages);
-        String facts = ChapterDiscussionPromptV8.applies(taskInput) ? draft
+        String facts = ChapterReplyGrounding.usesCombinedReview(taskInput) ? draft
                 : reviewStage(task, state, taskInput, snapshot, executionConfig,
                         contextLimit, outputLimit, draft, true, audit, stages);
         String content = reviewStage(task, state, taskInput, snapshot, executionConfig,
@@ -406,7 +406,7 @@ public class ConversationReplyTaskRunner {
         List<LlmMessage> sources = ChapterReplyGrounding.sources(snapshot, state.input.getContent());
         int budget = outputLimit == null ? ChapterReplyGrounding.OUTPUT_TOKENS
                 : Math.min(outputLimit, ChapterReplyGrounding.OUTPUT_TOKENS);
-        boolean combined = ChapterDiscussionPromptV8.applies(taskInput);
+        boolean combined = ChapterReplyGrounding.usesCombinedReview(taskInput);
         LlmRequest request = ChapterReplyGrounding.request(sources, draft, budget, factsOnly, combined);
         if (THINKING_PROVIDER.equals(executionConfig.runtimeConfig().provider())) {
             LlmOptions options = request.options();
@@ -489,7 +489,7 @@ public class ConversationReplyTaskRunner {
                         .workId(task.getWorkId()).chapterId(task.getChapterId()).aiTaskId(task.getId())
                         .conversationId(taskInput.conversationId())
                         .logicalCallId("ai-task:" + task.getId() + ":review:" + phase + ":" + attempt)
-                        .promptTemplateVersion(ChapterDiscussionPromptV8.applies(taskInput)
+                        .promptTemplateVersion(ChapterReplyGrounding.usesCombinedReview(taskInput)
                                 ? "chapter-reply-grounding-v3" : "chapter-reply-grounding-v2")
                         .sourceFingerprint(snapshot == null ? "legacy" : snapshot.contentHash()).build());
         StringBuilder raw = new StringBuilder();
@@ -690,7 +690,7 @@ public class ConversationReplyTaskRunner {
                 task.getChapterId(),
                 input.getConversationId(),
                 input.getId(),
-                taskRule(taskInput),
+                taskRule(taskInput, input.getContent()),
                 input.getContent(),
                 taskInput.proseTargetText(),
                 contextWindow,
@@ -772,8 +772,10 @@ public class ConversationReplyTaskRunner {
     }
 
     private LlmRequest request(StoryContextSnapshot snapshot, ConversationReplyTaskInputV1 taskInput) {
+        List<LlmMessage> messages = ChapterDiscussionPromptV9.applies(taskInput)
+                ? ChapterDiscussionPromptV9.generationMessages(snapshot.items()) : snapshot.toMessages();
         return new LlmRequest(
-                snapshot.toMessages(),
+                messages,
                 new LlmOptions(snapshot.outputReserveTokens(), null, List.of(), responseFormat(taskInput.replyMode())));
     }
 
@@ -784,12 +786,14 @@ public class ConversationReplyTaskRunner {
     private LlmRequest request(
             ChapterConversationMessageEntity input,
             ConversationReplyTaskInputV1 taskInput) {
+        String authorMessage = ChapterDiscussionPromptV9.applies(taskInput)
+                ? ChapterDiscussionPromptV9.modelAuthorInput(input.getContent()) : input.getContent();
         return new LlmRequest(
                 List.of(
                         new LlmMessage(
                                 LlmRole.SYSTEM,
-                                taskRule(taskInput)),
-                        new LlmMessage(LlmRole.USER, input.getContent())),
+                                taskRule(taskInput, input.getContent())),
+                        new LlmMessage(LlmRole.USER, authorMessage)),
                 new LlmOptions(
                         outputBudget(taskInput, input),
                         null,
@@ -877,8 +881,8 @@ public class ConversationReplyTaskRunner {
         return ConversationReplyTaskInputV1.from(input.getId(), input.getConversationId(), policy);
     }
 
-    private String taskRule(ConversationReplyTaskInputV1 input) {
-        return PROMPT_COMPILER.compile(input);
+    private String taskRule(ConversationReplyTaskInputV1 input, String authorMessage) {
+        return PROMPT_COMPILER.compile(input, authorMessage);
     }
 
     private int outputBudget(ReplyMode mode, ReplyDepth depth) {

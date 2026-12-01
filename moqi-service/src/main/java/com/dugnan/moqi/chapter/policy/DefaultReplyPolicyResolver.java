@@ -10,6 +10,7 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
@@ -25,11 +26,15 @@ public class DefaultReplyPolicyResolver implements ReplyPolicyResolver {
 
     public static final String POLICY_VERSION = "chapter-reply-policy-v5";
 
+    @Value("${moqi.chapter.discussion-intent-preview:false}")
+    private boolean discussionIntentPreview;
+
     /** V6 延续 V5 的交互信封、事实校正与预算契约。 */
     public static boolean usesModernReplyContract(String version) {
         return POLICY_VERSION.equals(version) || "chapter-reply-policy-v7".equals(version)
                 || "chapter-reply-policy-v6".equals(version)
-                || ChapterDiscussionPromptV8.POLICY_VERSION.equals(version);
+                || ChapterDiscussionPromptV8.POLICY_VERSION.equals(version)
+                || ChapterDiscussionPromptV9.POLICY_VERSION.equals(version);
     }
 
     private static final String SCOPE_CONVERSATION = "conversation";
@@ -145,7 +150,8 @@ public class DefaultReplyPolicyResolver implements ReplyPolicyResolver {
                 effectiveDepth,
                 scope,
                 controlSource,
-                POLICY_VERSION,
+                discussionIntentPreview && ChapterDiscussionPromptV8.isSingleDirectionDiscussion(mode, scope, null)
+                        ? ChapterDiscussionPromptV9.POLICY_VERSION : POLICY_VERSION,
                 convergenceRequested && mode == ReplyMode.CONVERGE,
                 effectiveSignals.previousMode(),
                 consecutiveQuestionSuppressed,

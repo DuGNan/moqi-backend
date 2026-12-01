@@ -75,11 +75,15 @@ public final class ChapterReplyGrounding {
     }
 
     public static boolean required(ConversationReplyTaskInputV1 input) {
-        return ChapterDiscussionPromptV8.applies(input)
+        return usesCombinedReview(input)
                 || POLICY_VERSION.equals(input.policyVersion()) && input.replyMode() == ReplyMode.EXPLORE
                 && !StringUtils.hasText(input.proseObjectId())
                 && "discussion_expansion".equals(input.replyScope().allowedChanges())
                 && input.replyScope().maxCandidates() == 1;
+    }
+
+    public static boolean usesCombinedReview(ConversationReplyTaskInputV1 input) {
+        return ChapterDiscussionPromptV8.applies(input) || ChapterDiscussionPromptV9.applies(input);
     }
 
     public static List<LlmMessage> sources(StoryContextSnapshot snapshot, String currentInput) {

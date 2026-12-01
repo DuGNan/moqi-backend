@@ -14,11 +14,15 @@ public final class ChapterDiscussionPromptV8 {
     }
 
     public static boolean applies(ConversationReplyTaskInputV1 input) {
-        return POLICY_VERSION.equals(input.policyVersion()) && input.replyMode() == ReplyMode.EXPLORE
-                && !StringUtils.hasText(input.proseObjectId())
-                && "current_discussion".equals(input.replyScope().targetType())
-                && "discussion_expansion".equals(input.replyScope().allowedChanges())
-                && input.replyScope().maxCandidates() == 1;
+        return POLICY_VERSION.equals(input.policyVersion())
+                && isSingleDirectionDiscussion(input.replyMode(), input.replyScope(), input.proseObjectId());
+    }
+
+    static boolean isSingleDirectionDiscussion(ReplyMode mode, ReplyScope scope, String proseObjectId) {
+        return mode == ReplyMode.EXPLORE && !StringUtils.hasText(proseObjectId)
+                && "current_discussion".equals(scope.targetType())
+                && "discussion_expansion".equals(scope.allowedChanges())
+                && scope.maxCandidates() == 1;
     }
 
     public static String compile(ConversationReplyTaskInputV1 input) {
