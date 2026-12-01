@@ -407,7 +407,8 @@ public class ConversationReplyTaskRunner {
         int budget = outputLimit == null ? ChapterReplyGrounding.OUTPUT_TOKENS
                 : Math.min(outputLimit, ChapterReplyGrounding.OUTPUT_TOKENS);
         boolean combined = ChapterReplyGrounding.usesCombinedReview(taskInput);
-        LlmRequest request = ChapterReplyGrounding.request(sources, draft, budget, factsOnly, combined);
+        boolean evidenceReview = ChapterReplyGrounding.usesEvidenceReview(taskInput);
+        LlmRequest request = ChapterReplyGrounding.request(sources, draft, budget, factsOnly, combined, evidenceReview);
         if (THINKING_PROVIDER.equals(executionConfig.runtimeConfig().provider())) {
             LlmOptions options = request.options();
             request = new LlmRequest(request.messages(), new LlmOptions(options.maxOutputTokens(),
@@ -442,7 +443,8 @@ public class ConversationReplyTaskRunner {
                 if (factsOnly) {
                     validateFactReviewScope(raw);
                 }
-                String content = ChapterReplyGrounding.apply(draft, raw, sources, objectMapper(), combined);
+                String content = ChapterReplyGrounding.apply(draft, raw, sources, objectMapper(),
+                        combined, evidenceReview);
                 stage.put("status", "validated");
                 stage.put("content", content);
                 saveReview(task, audit);
@@ -489,8 +491,7 @@ public class ConversationReplyTaskRunner {
                         .workId(task.getWorkId()).chapterId(task.getChapterId()).aiTaskId(task.getId())
                         .conversationId(taskInput.conversationId())
                         .logicalCallId("ai-task:" + task.getId() + ":review:" + phase + ":" + attempt)
-                        .promptTemplateVersion(ChapterReplyGrounding.usesCombinedReview(taskInput)
-                                ? "chapter-reply-grounding-v3" : "chapter-reply-grounding-v2")
+                        .promptTemplateVersion(groundingVersion(taskInput))
                         .sourceFingerprint(snapshot == null ? "legacy" : snapshot.contentHash()).build());
         StringBuilder raw = new StringBuilder();
         LlmStreamCall next = reviewer.stream(request, event -> {
@@ -879,6 +880,14 @@ public class ConversationReplyTaskRunner {
                 "chapter-reply-policy-v6", policy.convergenceApplied(), policy.previousMode(),
                 policy.consecutiveQuestionSuppressed(), policy.crossChapterRequested(), policy.deferredDepth());
         return ConversationReplyTaskInputV1.from(input.getId(), input.getConversationId(), policy);
+    }
+
+    private String groundingVersion(ConversationReplyTaskInputV1 input) {
+        if (ChapterReplyGrounding.usesEvidenceReview(input)) {
+            return "chapter-reply-grounding-v4";
+        }
+        return ChapterReplyGrounding.usesCombinedReview(input)
+                ? "chapter-reply-grounding-v3" : "chapter-reply-grounding-v2";
     }
 
     private String taskRule(ConversationReplyTaskInputV1 input, String authorMessage) {

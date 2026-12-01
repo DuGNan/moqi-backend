@@ -21,6 +21,47 @@ class ChapterReplyGroundingTest {
     private final List<LlmMessage> sources = List.of(new LlmMessage(LlmRole.USER, "乙腾出位置。甲顺手递过去。"));
 
     @Test
+    void evidenceReviewAppliesOnlyTheQuotedConflictWithinNumberedParagraph() {
+        String draft = "两个人在这一下接住了彼此。乙没有腾出位置。";
+        String raw = """
+                {"修改":[{"段落":1,"原句":"乙没有腾出位置。","替换":"乙腾出位置。",
+                "类别":"明确冲突","依据":[{"资料":1,"段落":1,"原文":"乙腾出位置。"}],"说明":"原句否定了已有动作"}]}
+                """;
+        assertThat(ChapterReplyGrounding.apply(draft, raw, sources, mapper, true, true))
+                .isEqualTo("两个人在这一下接住了彼此。乙腾出位置。");
+        assertThatThrownBy(() -> ChapterReplyGrounding.apply(draft,
+                raw.replace("\"原文\":\"乙腾出位置。\"", "\"原文\":\"乙从不推辞。\""),
+                sources, mapper, true, true)).hasMessageContaining("依据原句不在所引段落");
+        assertThatThrownBy(() -> ChapterReplyGrounding.apply(draft,
+                raw.replace("明确冲突", "没有检索到"), sources, mapper, true, true))
+                .hasMessageContaining("未知修改类别");
+    }
+
+    @Test
+    void evidenceDeletionKeepsOnlyOnePunctuationMarkAtTheEditBoundary() {
+        String draft = "这个动作已经够了，但可以要求再加一个停顿。\n\n下一处观察，保留。";
+        String raw = """
+                {"修改":[{"段落":1,"原句":"但可以要求再加一个停顿","替换":"","类别":"作者明确边界",
+                "依据":[{"资料":1,"段落":1,"原文":"不用再加停顿。"}],"说明":"作者已排除追加停顿"}]}
+                """;
+        var author = List.of(new LlmMessage(LlmRole.USER, "不用再加停顿。"));
+        assertThat(ChapterReplyGrounding.apply(draft, raw, author, mapper, true, true))
+                .isEqualTo("这个动作已经够了。\n\n下一处观察，保留。");
+        assertThat(ChapterReplyGrounding.apply(draft, "{\"修改\":[]}", author, mapper, true, true))
+                .isEqualTo(draft);
+    }
+
+    @Test
+    void evidenceReviewPreservesUnverifiedPriorFactAndReasonableReading() {
+        String draft = "方叙在昆明长大。此处的递碗可以读成一次主动回应。";
+        var request = ChapterReplyGrounding.request(sources, draft, 4096, false, true, true);
+        assertThat(request.messages().get(0).content())
+                .contains("可能不涵盖全部前文", "缺少资料时保持原句", "保留读得通的文学解读");
+        assertThat(ChapterReplyGrounding.apply(draft, "{\"修改\":[]}", sources, mapper, true, true))
+                .isEqualTo(draft);
+    }
+
+    @Test
     void numberedReviewLocatesIdenticalParagraphsWithoutCopyingOriginal() {
         String raw = """
                 {"修改":[{"段落":2,"替换":"乙有回应。","类别":"无据判断",
