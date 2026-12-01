@@ -11,7 +11,15 @@ public record LlmOptions(
         Integer maxOutputTokens,
         Double temperature,
         List<String> stopSequences,
-        LlmResponseFormat responseFormat) {
+        LlmResponseFormat responseFormat,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Boolean thinkingEnabled) {
+
+    /** 保持已有调用的默认思考配置与序列化格式。 */
+    public LlmOptions(Integer maxOutputTokens, Double temperature,
+            List<String> stopSequences, LlmResponseFormat responseFormat) {
+        this(maxOutputTokens, temperature, stopSequences, responseFormat, null);
+    }
 
     private static final double MIN_TEMPERATURE = 0D;
     private static final double MAX_TEMPERATURE = 2D;
@@ -23,6 +31,7 @@ public record LlmOptions(
      * @param temperature 采样温度
      * @param stopSequences 停止序列
      * @param responseFormat 响应格式
+     * @param thinkingEnabled 显式请求思考模式；空值保持供应商适配器默认行为
      * @throws IllegalArgumentException 输出上限或温度范围不合法
      */
     public LlmOptions {

@@ -215,7 +215,8 @@ public class DeepSeekLlmProvider implements LlmProvider {
 
     private ObjectNode apiRequestBody(LlmRequest request, boolean isStream) {
         ObjectNode body = OBJECT_MAPPER.valueToTree(apiRequest(request, isStream));
-        body.putObject("thinking").put("type", "disabled");
+        body.putObject("thinking").put("type",
+                Boolean.TRUE.equals(request.options().thinkingEnabled()) ? "enabled" : "disabled");
         return body;
     }
 

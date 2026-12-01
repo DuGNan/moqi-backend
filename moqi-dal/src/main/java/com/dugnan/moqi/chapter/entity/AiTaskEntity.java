@@ -34,6 +34,8 @@ public class AiTaskEntity extends BaseEntity {
 
     private String taskInputJson;
 
+    private String replyReviewJson;
+
     private Long resultBriefId;
 
     private Long resultOutlineCandidateId;

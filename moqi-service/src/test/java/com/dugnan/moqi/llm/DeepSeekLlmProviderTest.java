@@ -257,6 +257,19 @@ class DeepSeekLlmProviderTest {
         assertThat(response.metadata().providerRequestId()).isEqualTo("test-response");
     }
 
+    @Test
+    void enablesThinkingOnlyWhenExplicitlyRequested() throws Exception {
+        AtomicReference<JsonNode> requestBody = new AtomicReference<>();
+        start(exchange -> {
+            requestBody.set(OBJECT_MAPPER.readTree(exchange.getRequestBody()));
+            json(exchange, 200, completion("{\"answer\":\"OK\"}", null));
+        });
+        var options = new LlmOptions(128, null, List.of(), LlmResponseFormat.JSON_OBJECT, true);
+        provider(Duration.ofSeconds(2)).generate(new LlmRequest(request(128).messages(), options));
+        assertThat(requestBody.get().path("thinking").path("type").asText()).isEqualTo("enabled");
+        assertThat(OBJECT_MAPPER.valueToTree(LlmOptions.defaults()).has("thinkingEnabled")).isFalse();
+    }
+
     /**
      * 验证能力声明只包含当前实现实际接入的能力。
      */

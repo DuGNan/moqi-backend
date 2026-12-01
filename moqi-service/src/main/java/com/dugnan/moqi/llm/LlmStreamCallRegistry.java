@@ -50,6 +50,17 @@ public class LlmStreamCallRegistry {
         cancellations.remove(taskId);
     }
 
+    /** 在同一任务的相邻阶段之间更换活动调用，保留已经收到的取消信号。 */
+    public void replace(Long taskId, LlmStreamCall previous, LlmStreamCall next) {
+        if (!calls.replace(taskId, previous, next)) {
+            next.cancel();
+            throw new IllegalStateException("AI 任务阶段调用已变化");
+        }
+        if (cancellations.contains(taskId)) {
+            next.cancel();
+        }
+    }
+
     /**
      * 在任务取消事务提交后转发模型调用取消。
      *

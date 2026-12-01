@@ -7,6 +7,12 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
+import com.dugnan.moqi.context.StoryContextAuthorityStatus;
+import com.dugnan.moqi.context.StoryContextItem;
+import com.dugnan.moqi.context.StoryContextSourceType;
+import com.dugnan.moqi.llm.LlmMessage;
+import com.dugnan.moqi.llm.LlmRole;
+
 /**
  * @author dgn
  * @date 2026-08-26
@@ -44,9 +50,89 @@ class ConversationReplyPromptCompilerTest {
                 String prompt = compiler.compile(input(mode, depth, scope(mode)));
 
                 assertThat(prompt).doesNotContain(FORBIDDEN_TERMS.toArray(String[]::new));
-                assertThat(prompt).contains("作者").contains("本轮");
+                assertThat(prompt).contains("作者").containsPattern("本轮|这一轮");
             }
         }
+    }
+
+    @Test
+    void selectsQuestionsForNewChapterExplorationOnly() {
+        var explore = scope(ReplyMode.EXPLORE);
+        String marker = "回应要推进理解";
+        assertThat(compiler.compile(input(ReplyMode.EXPLORE, ReplyDepth.BALANCED, explore,
+                "chapter-reply-policy-v8")))
+                .contains(marker, "已有动作", "不生成正文或催起稿")
+                .doesNotContain("作者换一个答案");
+        assertThat(compiler.compile(input(ReplyMode.EXPLORE, ReplyDepth.BALANCED, explore)))
+                .doesNotContain(marker, "作者换一个答案");
+        assertThat(DefaultReplyPolicyResolver.POLICY_VERSION).isEqualTo("chapter-reply-policy-v5");
+        assertThat(compiler.compile(input(ReplyMode.EXPLORE, ReplyDepth.BALANCED, explore,
+                "chapter-reply-policy-v7"))).contains("作者换一个答案").doesNotContain(marker);
+        assertThat(compiler.compile(input(ReplyMode.EXPLORE, ReplyDepth.BALANCED, explore,
+                "chapter-reply-policy-v5"))).doesNotContain(marker);
+        assertThat(compiler.compile(input(ReplyMode.DRAFT, ReplyDepth.BALANCED, scope(ReplyMode.DRAFT))))
+                .doesNotContain(marker);
+    }
+
+    @Test
+    void compilesIntentFirstDiscussionOnlyForFrozenPreviewPolicy() {
+        var explore = scope(ReplyMode.EXPLORE);
+        var preview = input(ReplyMode.EXPLORE, ReplyDepth.BALANCED, explore,
+                ChapterDiscussionPromptV9.POLICY_VERSION);
+        assertThat(compiler.compile(preview, "她接过钥匙，只说晚上见。"))
+                .contains("挑一个已经给出的动作或来回")
+                .doesNotContain("若问是否有缺口");
+        assertThat(compiler.compile(preview, "她接过钥匙。你说说这段关系有没有变化。"))
+                .contains("只检验作者问的那层变化", "动作落在什么人或物上");
+        assertThat(compiler.compile(preview, "你说说他们各自做了什么，今天讨论到这里。"))
+                .contains("作者在收束讨论")
+                .doesNotContain("若问是否有缺口");
+        assertThat(ChapterReplyGrounding.usesCombinedReview(preview)).isTrue();
+        assertThat(ChapterReplyGrounding.required(input(ReplyMode.EXPLORE, ReplyDepth.BALANCED, explore))).isFalse();
+        assertThat(compiler.compile(input(ReplyMode.DRAFT, ReplyDepth.BALANCED, scope(ReplyMode.DRAFT),
+                ChapterDiscussionPromptV9.POLICY_VERSION))).doesNotContain("挑一个已经给出的动作或来回");
+    }
+
+    @Test
+    void keepsExplicitJudgmentOnlyTurnsOnExistingActions() {
+        var preview = input(ReplyMode.EXPLORE, ReplyDepth.BALANCED, scope(ReplyMode.EXPLORE),
+                ChapterDiscussionPromptV9.POLICY_VERSION);
+
+        assertThat(compiler.compile(preview, "她等他坐下，把伞交给他。你说说这里有没有立住。只谈判断。"))
+                .contains("前面直接呼应的一个动作", "答到判断为止")
+                .doesNotContain("只检验作者问的那层变化");
+        assertThat(compiler.compile(preview, "你说说这里有没有立住。我不只谈判断，还想讨论改法。"))
+                .contains("只检验作者问的那层变化")
+                .doesNotContain("本轮只交付阅读判断");
+    }
+
+    @Test
+    void neutralizesTheImpliedGapOnlyInTheAuthorsFinalJudgmentQuestion() {
+        String action = "他问：“有哪一处还没立住？”她接过伞。";
+        String question = "你说说相处变了什么，有哪一处还没立住。";
+        String latest = action + question + "只谈判断。";
+        var current = new StoryContextItem(StoryContextSourceType.USER_INPUT, "latest", null, null,
+                "USER", latest, true, 0, 0, 10, 10, null, StoryContextAuthorityStatus.EVIDENCE);
+        assertThat(ChapterDiscussionPromptV9.generationMessages(List.of(current)))
+                .extracting(LlmMessage::content)
+                .containsExactly(action + "你说说相处变了什么，这些变化是否已经立住。只谈判断。");
+        assertThat(current.content()).isEqualTo(latest);
+        assertThat(ChapterDiscussionPromptV9.modelAuthorInput(action + question)).isEqualTo(action + question);
+        assertThat(ChapterDiscussionPromptV9.modelAuthorInput(action + "只谈判断。")).isEqualTo(action + "只谈判断。");
+    }
+
+    @Test
+    void usesAnAssistantRoleForUnconfirmedSystemCandidatesOnly() {
+        var rules = new StoryContextItem(StoryContextSourceType.TASK_RULE, "rule", null, null,
+                "SYSTEM", "只聊当前问题", true, 0, 0, 10, 10, null, StoryContextAuthorityStatus.CONFIRMED);
+        var summary = new StoryContextItem(StoryContextSourceType.CHAPTER_SUMMARY, "summary", null, null,
+                "SYSTEM", "待作者确认的问题", false, 0, 1, 10, 10, null, StoryContextAuthorityStatus.CANDIDATE);
+        var author = new StoryContextItem(StoryContextSourceType.USER_INPUT, "author", null, null,
+                "USER", "先聊人物的动作", true, 0, 2, 10, 10, null, StoryContextAuthorityStatus.EVIDENCE);
+        assertThat(ChapterDiscussionPromptV9.generationMessages(List.of(rules, summary, author))).containsExactly(
+                new LlmMessage(LlmRole.SYSTEM, rules.content()),
+                new LlmMessage(LlmRole.ASSISTANT, summary.content()),
+                new LlmMessage(LlmRole.USER, author.content()));
     }
 
     @Test

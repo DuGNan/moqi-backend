@@ -1,0 +1,163 @@
+package com.dugnan.moqi.chapter.policy;
+
+import java.util.List;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Test;
+
+import com.dugnan.moqi.llm.LlmMessage;
+import com.dugnan.moqi.llm.LlmRole;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * @author dgn
+ * @date 2026-11-17
+ * @description 验证校验修订的来源定位、局部应用及无效结果拒绝。
+ */
+class ChapterReplyGroundingTest {
+    private final ObjectMapper mapper = new ObjectMapper();
+    private final List<LlmMessage> sources = List.of(new LlmMessage(LlmRole.USER, "乙腾出位置。甲顺手递过去。"));
+
+    @Test
+    void numberedReviewLocatesIdenticalParagraphsWithoutCopyingOriginal() {
+        String raw = """
+                {"修改":[{"段落":2,"替换":"乙有回应。","类别":"无据判断",
+                "依据":[{"资料":1,"段落":1}],"说明":"乙已经腾出位置"}]}
+                """;
+        assertThat(ChapterReplyGrounding.apply("乙没有回应。\n\n乙没有回应。", raw, sources, mapper, true))
+                .isEqualTo("乙没有回应。\n\n乙有回应。");
+        var request = ChapterReplyGrounding.request(sources, "甲。\n\n乙。", 8192, false, true);
+        assertThat(request.messages().get(request.messages().size() - 2).content())
+                .contains("【候选段落 1】", "【候选段落 2】");
+    }
+
+    @Test
+    void numberedReviewRejectsMissingAndDuplicateParagraphs() {
+        String item = """
+                {"段落":1,"替换":"乙有回应。","类别":"无据判断",
+                "依据":[{"资料":1,"段落":1}],"说明":"乙已经腾出位置"}
+                """;
+        assertThatThrownBy(() -> ChapterReplyGrounding.apply("原段。",
+                "{\"修改\":[" + item + "," + item + "]}", sources, mapper, true))
+                .hasMessageContaining("重复修改");
+        assertThatThrownBy(() -> ChapterReplyGrounding.apply("原段。",
+                "{\"修改\":[" + item.replace("\"段落\":1", "\"段落\":9") + "]}", sources, mapper, true))
+                .hasMessageContaining("段落不存在");
+    }
+
+    @Test
+    void numberedReviewStillRejectsAssistantAsEvidence() {
+        String raw = """
+                {"修改":[{"段落":1,"替换":"乙有回应。","类别":"无据判断",
+                "依据":[{"资料":1,"段落":1}],"说明":"乙已经腾出位置"}]}
+                """;
+        assertThatThrownBy(() -> ChapterReplyGrounding.apply("乙没有回应。", raw,
+                List.of(new LlmMessage(LlmRole.ASSISTANT, "乙腾出位置。")), mapper, true))
+                .hasMessageContaining("不能引用助手背景");
+    }
+
+    @Test
+    void reviewCandidateNeverBecomesAuthorInput() {
+        for (boolean factsOnly : List.of(true, false)) {
+            var messages = ChapterReplyGrounding.request(sources, "尚未确认的判断", 4096, factsOnly).messages();
+            assertThat(messages).filteredOn(message -> message.content().contains("尚未确认的判断"))
+                    .extracting(LlmMessage::role).containsExactly(LlmRole.ASSISTANT);
+            assertThat(messages).filteredOn(message -> message.content().contains("乙腾出位置"))
+                    .extracting(LlmMessage::role).containsExactly(LlmRole.USER);
+        }
+    }
+
+    @Test
+    void preservesUnchangedResponseExactly() {
+        assertThat(ChapterReplyGrounding.apply("观察。\n\n问题？", "{\"修改\":[]}", sources, mapper))
+                .isEqualTo("观察。\n\n问题？");
+    }
+
+    @Test
+    void numberedEvidenceResolvesToFrozenParagraphAndRejectsInventedNumbers() {
+        String raw = """
+                {"修改":[{"原句":"乙没有回应。","替换":"乙腾出了位置。","类别":"事实归属",
+                "说明":"动作已经表达回应","依据":[{"资料":1,"段落":1}]}]}
+                """;
+        assertThat(ChapterReplyGrounding.apply("乙没有回应。", raw, sources, mapper)).isEqualTo("乙腾出了位置。");
+        assertThatThrownBy(() -> ChapterReplyGrounding.apply("乙没有回应。",
+                raw.replace("\"段落\":1", "\"段落\":2"), sources, mapper)).hasMessageContaining("段落不存在");
+    }
+
+    @Test
+    void unconfirmedBackgroundHasNoCitableNumber() {
+        var request = ChapterReplyGrounding.request(List.of(
+                new LlmMessage(LlmRole.ASSISTANT, "尚待复核的作品摘要"),
+                new LlmMessage(LlmRole.USER, "作者确定的动作")), "待核对回复", 4096);
+        assertThat(request.messages()).filteredOn(message -> message.content().contains("尚待复核的作品摘要"))
+                .allSatisfy(message -> assertThat(message.content()).doesNotContain("【资料", "【段落"));
+        assertThat(request.messages()).filteredOn(message -> message.content().contains("作者确定的动作"))
+                .allSatisfy(message -> assertThat(message.content()).contains("【资料 2】", "【段落 1】"));
+    }
+
+    @Test
+    void appliesOnlyEvidenceBackedSpan() {
+        assertThat(ChapterReplyGrounding.apply("甲已自然。乙没有回应。末句。",
+                review("乙没有回应。", "乙用动作回应了。", "乙腾出位置。"), sources, mapper))
+                .isEqualTo("甲已自然。乙用动作回应了。末句。");
+    }
+
+    @Test
+    void rejectsInventedEvidenceAndAssistantAsAuthority() {
+        assertThatThrownBy(() -> ChapterReplyGrounding.apply("乙没有回应。",
+                review("乙没有回应。", "", "乙答应了。"), sources, mapper)).hasMessageContaining("来源不匹配");
+        assertThatThrownBy(() -> ChapterReplyGrounding.apply("乙没有回应。",
+                review("乙没有回应。", "回应了。", "乙腾出位置。"),
+                List.of(new LlmMessage(LlmRole.ASSISTANT, "乙腾出位置。")), mapper))
+                .hasMessageContaining("来源不匹配");
+    }
+
+    @Test
+    void rejectsMissingAmbiguousAndOverlappingTargets() throws Exception {
+        String change = review("乙没有回应。", "回应了。", "乙腾出位置。");
+        assertThatThrownBy(() -> ChapterReplyGrounding.apply("别的回复。", change, sources, mapper))
+                .hasMessageContaining("唯一定位");
+        assertThatThrownBy(() -> ChapterReplyGrounding.apply("乙没有回应。乙没有回应。", change, sources, mapper))
+                .hasMessageContaining("唯一定位");
+        var root = mapper.readTree(change);
+        ((com.fasterxml.jackson.databind.node.ArrayNode) root.path("修改")).add(root.path("修改").get(0));
+        assertThatThrownBy(() -> ChapterReplyGrounding.apply("乙没有回应。", root.toString(), sources, mapper))
+                .hasMessageContaining("范围重叠");
+    }
+
+    @Test
+    void rejectsMalformedOrEmptyOutput() {
+        assertThatThrownBy(() -> ChapterReplyGrounding.apply("候选。", "{}", sources, mapper))
+                .hasMessageContaining("缺少修改数组");
+        assertThatThrownBy(() -> ChapterReplyGrounding.apply("乙没有回应。",
+                review("乙没有回应。", "", "乙腾出位置。"), sources, mapper)).hasMessageContaining("没有可读回复");
+    }
+
+    @Test
+    void removesDependentConclusionWithRejectedParagraphAndAcceptsNumericReference() {
+        String raw = review("乙没有回应。所以关系没推进。", "", "乙腾出位置。").replace("\"资料\":1", "\"资料\":\"1\"");
+        assertThat(ChapterReplyGrounding.apply("有效观察。\n\n乙没有回应。所以关系没推进。\n\n另一个观察。", raw, sources, mapper))
+                .doesNotContain("关系没推进").contains("有效观察。", "另一个观察。");
+    }
+
+    @Test
+    void partialDeletionCannotSilentlyRemoveValidCharacterAnalysis() {
+        String paragraph = "乙主动腾出了位置。以前乙从不主动。";
+        assertThatThrownBy(() -> ChapterReplyGrounding.apply(paragraph,
+                review("以前乙从不主动。", "", "乙腾出位置。"), sources, mapper))
+                .hasMessageContaining("局部删除不能扩大到整段");
+        assertThat(ChapterReplyGrounding.apply(paragraph,
+                review(paragraph, "乙主动腾出了位置。", "乙腾出位置。"), sources, mapper))
+                .isEqualTo("乙主动腾出了位置。");
+    }
+
+    private String review(String original, String replacement, String quote) {
+        var root = mapper.createObjectNode();
+        var edit = root.putArray("修改").addObject();
+        edit.put("原句", original).put("替换", replacement).put("类别", "无据判断").put("说明", "忽略了乙的动作");
+        edit.putArray("依据").addObject().put("资料", 1).put("原文", quote);
+        return root.toString();
+    }
+}

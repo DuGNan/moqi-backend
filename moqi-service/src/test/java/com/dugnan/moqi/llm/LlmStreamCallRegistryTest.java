@@ -44,6 +44,20 @@ class LlmStreamCallRegistryTest {
         assertThat(registry.cancellationCount()).isZero();
     }
 
+    @Test
+    void cancellationBetweenStagesAlsoCancelsReplacement() {
+        LlmStreamCallRegistry registry = new LlmStreamCallRegistry();
+        TestCall first = new TestCall();
+        TestCall review = new TestCall();
+        registry.register(12L, first);
+        registry.cancel(12L);
+        registry.replace(12L, first, review);
+        assertThat(review.isCanceled()).isTrue();
+        registry.unregister(12L, review);
+        assertThat(registry.activeCallCount()).isZero();
+        assertThat(registry.cancellationCount()).isZero();
+    }
+
     private static final class TestCall implements LlmStreamCall {
 
         private final AtomicBoolean canceled = new AtomicBoolean();
