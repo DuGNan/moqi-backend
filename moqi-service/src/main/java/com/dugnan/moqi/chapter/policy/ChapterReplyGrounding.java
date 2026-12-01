@@ -28,6 +28,7 @@ import com.dugnan.moqi.llm.LlmRole;
  */
 public final class ChapterReplyGrounding {
     public static final String POLICY_VERSION = "chapter-reply-policy-v7";
+    public static final String EVIDENCE_POLICY_VERSION = "chapter-reply-policy-v10";
     public static final int OUTPUT_TOKENS = 8192;
     private static final String CHANGES = "修改";
     private static final String PARAGRAPH = "段落";
@@ -35,6 +36,22 @@ public final class ChapterReplyGrounding {
     private static final Set<String> EXCLUDED = Set.of("SYSTEM_RULE", "TASK_RULE", "WORK_METADATA",
             "TARGET_TEXT", "GENERATED_SCENE_DRAFT");
     private static final Set<String> REASONS = Set.of("事实归属", "无据判断", "重复追问", "违背作者取舍");
+    private static final String AUTHOR_BOUNDARY = "作者明确边界";
+    private static final Set<String> EVIDENCE_REASONS = Set.of("明确冲突", "行动归属或范围", AUTHOR_BOUNDARY);
+    private static final String EVIDENCE_RULE = """
+            核对小说讨论候选。资料只包含本次选入的正文、作品资料和作者原话；它们可能不涵盖全部前文。
+            只修能指出具体依据的问题。缺少资料时保持原句，不写成“前文没有”或“无法确认”，也不借其他人物的材料否定它。
+            先逐段核对已有动作，再检查是否越过作者明确边界：
+            - 明确冲突：用资料中的具体反例核对“没有”“从不”“只有”等断言。区分主动开口和得到应允。
+            - 行动归属或范围：核对同一动作的主语、对象、时点，以及提议与实际发生，避免把一次行动扩成惯例。
+            - 作者明确边界：修订实际重问的已答事项，以及作者已明确收束后仍要求补答的内容。
+            助手和未确认摘要只能帮助理解指代。保留读得通的文学解读和作者请你给出的不同判断。
+            作者确定了某种分寸，仍可以讨论这些行动在读者看来有什么变化。写作建议本身不是事实断言。
+            只返回 JSON。需要改时，每项包含候选段落号、该段里最小且唯一的连续原句、替换文本和证据原句。
+            {"修改":[{"段落":1,"原句":"候选里要修的原话","替换":"修正文字","类别":"明确冲突",
+            "依据":[{"资料":1,"段落":1,"原文":"资料中直接支撑修正的原话"}],"说明":"说明两句冲突在哪里"}]}
+            类别限上述三种；每段最多改一次，可以用空替换删除错误原句。保留该段其他观察。没有可证的修订，返回 {"修改":[]}。
+            """;
     private static final String COMBINED_RULE = """
             核对一份小说讨论候选，保留有依据的观察，只修正具体错误，不重新讨论、不润色。
             事实以当前正文和作者最新原话为准；助手建议及未确认摘要只供理解指代，不是证据。
@@ -86,6 +103,10 @@ public final class ChapterReplyGrounding {
         return ChapterDiscussionPromptV8.applies(input) || ChapterDiscussionPromptV9.applies(input);
     }
 
+    public static boolean usesEvidenceReview(ConversationReplyTaskInputV1 input) {
+        return EVIDENCE_POLICY_VERSION.equals(input.policyVersion()) && ChapterDiscussionPromptV9.applies(input);
+    }
+
     public static List<LlmMessage> sources(StoryContextSnapshot snapshot, String currentInput) {
         if (snapshot == null) {
             return List.of(new LlmMessage(LlmRole.USER, currentInput));
@@ -108,19 +129,25 @@ public final class ChapterReplyGrounding {
 
     public static LlmRequest request(List<LlmMessage> sources, String draft, int outputTokens,
             boolean factsOnly, boolean combined) {
+        return request(sources, draft, outputTokens, factsOnly, combined, false);
+    }
+
+    public static LlmRequest request(List<LlmMessage> sources, String draft, int outputTokens,
+            boolean factsOnly, boolean combined, boolean evidenceReview) {
         List<LlmMessage> messages = new ArrayList<>();
         String schema = RULE.substring(RULE.indexOf("返回 JSON 对象"));
         if (factsOnly) {
             schema = schema.replace("事实归属、无据判断、重复追问、违背作者取舍，四选一", "事实归属");
         }
-        messages.add(new LlmMessage(LlmRole.SYSTEM, combined ? COMBINED_RULE : factsOnly
+        messages.add(new LlmMessage(LlmRole.SYSTEM, evidenceReview ? EVIDENCE_RULE : combined ? COMBINED_RULE : factsOnly
                 ? "你只核对事实归属，包括既有正文以及作者已确定的本章构思。核对回复中谁在何时何地做了什么，"
                         + "区分承诺、打算与实际发生。当前正文优先于旧摘要，助手和候选只用于定位，不是事实证据。"
                         + "回复包含文学判断、建议和问题是正常的：对它们略过，原样保留，不得因为不是事实就删除或改写。"
                         + "不因合理解读没有字面相同的原句而判错。删除必须引用整段，局部错误须保留其余内容，替换整段。"
                         + "修改类别只能为事实归属。\n" + schema
                 : RULE));
-        messages.add(new LlmMessage(LlmRole.SYSTEM, combined
+        if (!evidenceReview) {
+            messages.add(new LlmMessage(LlmRole.SYSTEM, combined
                 ? "本阶段同时核对事实归属与判断依据。对照正文和作者取舍，只有具体错配、相反证据、忽略已有行动或重复已定问题才修改。"
                         + "合理的文学解读不必与资料字面相同；没有相应原句不能单独作为判错理由。保留成立的观察，不把回复改成情节复述。"
                 : factsOnly
@@ -129,6 +156,7 @@ public final class ChapterReplyGrounding {
                         + "只有找到相反证据或明确错配才能改事实；不要因字面没有相同表述而否定常识含义。"
                 : "本阶段只核对写作判断的依据、重复追问及违背作者取舍。事实已单独核对，"
                         + "不删除或改写独立的前情事实；只有判断依赖的事实明确与正文冲突时才连同判断修正。"));
+        }
         for (int index = 0; index < sources.size(); index++) {
             LlmMessage source = sources.get(index);
             if (source.role() == LlmRole.ASSISTANT) {
@@ -140,7 +168,8 @@ public final class ChapterReplyGrounding {
             String numbered = IntStream.range(0, paragraphs.size())
                     .mapToObj(number -> "【段落 " + (number + 1) + "】\n" + paragraphs.get(number))
                     .collect(java.util.stream.Collectors.joining("\n\n"));
-            messages.add(new LlmMessage(source.role(), "【资料 " + (index + 1) + "】\n" + numbered));
+            String label = evidenceReview && source.role() == LlmRole.SYSTEM ? "（选入的作品资料）" : "";
+            messages.add(new LlmMessage(source.role(), "【资料 " + (index + 1) + "】" + label + "\n" + numbered));
         }
         List<String> draftParagraphs = paragraphs(draft);
         String candidate = combined ? IntStream.range(0, draftParagraphs.size())
@@ -158,6 +187,11 @@ public final class ChapterReplyGrounding {
 
     public static String apply(String draft, String raw, List<LlmMessage> sources,
             ObjectMapper mapper, boolean numbered) {
+        return apply(draft, raw, sources, mapper, numbered, false);
+    }
+
+    public static String apply(String draft, String raw, List<LlmMessage> sources,
+            ObjectMapper mapper, boolean numbered, boolean evidenceReview) {
         try {
             JsonNode result = mapper.readTree(raw);
             if (result == null || !result.path(CHANGES).isArray()) {
@@ -181,23 +215,16 @@ public final class ChapterReplyGrounding {
                         throw invalid("候选段落重复修改");
                     }
                 }
-                String original = numbered ? draftParagraphs.get(paragraphIndex) : requiredText(change, "原句");
+                String original = numbered && !evidenceReview
+                        ? draftParagraphs.get(paragraphIndex) : requiredText(change, "原句");
                 String reason = requiredText(change, "类别");
                 requiredText(change, "说明");
-                if (!REASONS.contains(reason) || !change.path("替换").isTextual()) {
+                Set<String> acceptedReasons = evidenceReview ? EVIDENCE_REASONS : REASONS;
+                if (!acceptedReasons.contains(reason) || !change.path("替换").isTextual()) {
                     throw invalid("未知修改类别或缺少替换文本");
                 }
-                int offset = 0;
-                for (int index = 0; index < paragraphIndex; index++) {
-                    String previous = draftParagraphs.get(index);
-                    offset = draft.indexOf(previous, offset) + previous.length();
-                }
-                int start = draft.indexOf(original, offset);
-                boolean ambiguous = !numbered && draft.indexOf(original, start + 1) >= 0;
-                if (start < 0 || ambiguous) {
-                    throw invalid("修改原句不存在或无法唯一定位");
-                }
-                validateEvidence(change.path("依据"), sources);
+                int start = findEditTarget(draft, draftParagraphs, paragraphIndex, original, evidenceReview);
+                validateEvidence(change.path("依据"), sources, evidenceReview, AUTHOR_BOUNDARY.equals(reason));
                 String replacement = change.path("替换").asText();
                 int end = start + original.length();
                 if (replacement.isEmpty() && !numbered) {
@@ -209,7 +236,8 @@ public final class ChapterReplyGrounding {
                         throw invalid("局部删除不能扩大到整段：请引用整段并替换，保留其他成立内容");
                     }
                 }
-                edits.add(new Edit(start, end, replacement));
+                edits.add(evidenceReview ? evidenceEdit(draft, start, end, replacement)
+                        : new Edit(start, end, replacement));
             }
             edits.sort(Comparator.comparingInt(Edit::start));
             StringBuilder content = new StringBuilder();
@@ -231,6 +259,37 @@ public final class ChapterReplyGrounding {
         }
     }
 
+    private static Edit evidenceEdit(String draft, int start, int end, String replacement) {
+        if (replacement.isEmpty() && start > 0 && end < draft.length()
+                && "，、；".indexOf(draft.charAt(start - 1)) >= 0
+                && "，、；。！？".indexOf(draft.charAt(end)) >= 0) {
+            return new Edit(start - 1, end, replacement);
+        }
+        return new Edit(start, end, replacement);
+    }
+
+    private static int findEditTarget(String draft, List<String> draftParagraphs, int paragraphIndex,
+            String original, boolean evidenceReview) {
+        int offset = 0;
+        for (int index = 0; index < paragraphIndex; index++) {
+            String previous = draftParagraphs.get(index);
+            offset = draft.indexOf(previous, offset) + previous.length();
+        }
+        if (evidenceReview) {
+            String paragraph = draftParagraphs.get(paragraphIndex);
+            int localStart = paragraph.indexOf(original);
+            if (localStart < 0 || paragraph.indexOf(original, localStart + 1) >= 0) {
+                throw invalid("修改原句不在该候选段落中或无法唯一定位");
+            }
+        }
+        int start = draft.indexOf(original, offset);
+        boolean ambiguous = paragraphIndex < 0 && draft.indexOf(original, start + 1) >= 0;
+        if (start < 0 || ambiguous) {
+            throw invalid("修改原句不存在或无法唯一定位");
+        }
+        return start;
+    }
+
     private static List<Edit> mergeDeletions(List<Edit> edits) {
         List<Edit> merged = new ArrayList<>();
         for (Edit edit : edits) {
@@ -246,10 +305,12 @@ public final class ChapterReplyGrounding {
         return merged;
     }
 
-    private static void validateEvidence(JsonNode evidence, List<LlmMessage> sources) {
+    private static void validateEvidence(JsonNode evidence, List<LlmMessage> sources,
+            boolean quotedEvidence, boolean authorBoundary) {
         if (!evidence.isArray() || evidence.isEmpty()) {
             throw invalid("修改缺少来源依据");
         }
+        boolean hasAuthorQuote = false;
         for (JsonNode item : evidence) {
             String number = item.path("资料").asText();
             if (!number.matches(POSITIVE_NUMBER)) {
@@ -259,15 +320,25 @@ public final class ChapterReplyGrounding {
             if (index < 0 || index >= sources.size() || sources.get(index).role() == LlmRole.ASSISTANT) {
                 throw invalid("依据原文与来源不匹配：只能引用已编号的正文或作者资料，不能引用助手背景");
             }
-            if (item.has(PARAGRAPH)) {
+            LlmMessage source = sources.get(index);
+            hasAuthorQuote |= source.role() == LlmRole.USER;
+            if (quotedEvidence || item.has(PARAGRAPH)) {
                 String paragraph = item.path(PARAGRAPH).asText();
+                List<String> sourceParagraphs = paragraphs(source.content());
                 if (!paragraph.matches(POSITIVE_NUMBER)
-                        || Integer.parseInt(paragraph) > paragraphs(sources.get(index).content()).size()) {
+                        || Integer.parseInt(paragraph) > sourceParagraphs.size()) {
                     throw invalid("依据段落不存在");
+                }
+                if (quotedEvidence && !sourceParagraphs.get(Integer.parseInt(paragraph) - 1)
+                        .contains(requiredText(item, "原文"))) {
+                    throw invalid("依据原句不在所引段落中");
                 }
             } else if (!sources.get(index).content().contains(requiredText(item, "原文"))) {
                 throw invalid("依据原文与来源不匹配");
             }
+        }
+        if (authorBoundary && !hasAuthorQuote) {
+            throw invalid("作者明确边界必须引用作者原话");
         }
     }
 
