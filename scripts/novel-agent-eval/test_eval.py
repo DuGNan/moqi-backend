@@ -1,0 +1,184 @@
+import unittest
+
+from run import audit_state, discussion, freeze_generation_evidence, linked_calls
+from prepare import FixtureDatabase, require_same_world
+from trace import exact_mentions, frozen_ranking
+from score import aggregate, check_isolation, claims_count, evidence_score, score
+
+
+class EvidenceTest(unittest.TestCase):
+    def test_frozen_rank_is_independent_of_the_final_model_items(self):
+        self.assertEqual("unobservable", frozen_ranking({"items":[]})["rankStatus"])
+        self.assertEqual("observed", frozen_ranking({"retrieval":{"top5":[]}})["rankStatus"])
+        data = {"strategy":"test","top5":[{"rank":1,"text":"source omitted by budget"}]}
+        self.assertEqual(data,frozen_ranking({"retrieval":data,"items":[]})["retrieval"])
+        self.assertEqual("invalid",frozen_ranking({"retrieval":{"top5":[{"rank":2}]}})["rankStatus"])
+
+    def setUp(self):
+        self.sources = {sid:{"id":sid,"work":work,"chapter":at} for sid,work,at in [
+            ("old","H",1), ("equivalent","H",2), ("draft","H",1), ("both","H",2),
+            ("end","H",3), ("future","H",20), ("alien","X",1)]}
+        self.facts = {f:{"id":f, "alternatives":options} for f,options in [
+            ("one",[["old"],["equivalent"]]), ("two",[["both"]]), ("three",[["end"]])]}
+        self.case = {"id":"N01","work":"H"}
+        self.probe = {"at":3,"gold":["one","two","three"]}
+
+    def entry(self, n, source, fact=None):
+        return {"rank":n,"sourceIds":[source],"supports":{fact:[source]} if fact else {}}
+
+    def test_ranked_recall_and_final_input_are_distinct(self):
+        ranked = [self.entry(1,"equivalent","one"),self.entry(2,"old","one"),self.entry(3,"both","two"),
+                  self.entry(4,"draft","three"),self.entry(5,"old","one"),self.entry(6,"end","three")]
+        pair, violations = evidence_score(ranked,self.case,self.probe,self.facts,self.sources,True)
+        self.assertEqual(([2,3],[]),(pair,violations))
+        visible = [self.entry(1,"equivalent","one")]
+        coverage,_ = evidence_score(visible,self.case,self.probe,self.facts,self.sources,False)
+        self.assertEqual([1,3],coverage)
+        grouped = aggregate([("N01","N01.1",pair),("N02","N02.1",[1,1])])
+        self.assertAlmostEqual(5/6,grouped["macro"])
+        self.assertEqual(.75,grouped["micro"])
+
+    def test_no_answer_is_na_and_leak_detected_even_if_outside_first_five(self):
+        ranked = [self.entry(n,"old") for n in range(1,6)] + [self.entry(6,"future"),self.entry(7,"alien")]
+        no_gold = {"at":3,"gold":[]}
+        self.assertEqual((None,["out_of_scope:alien","out_of_scope:future"]),
+                         evidence_score(ranked,self.case,no_gold,self.facts,self.sources,True))
+        self.assertEqual((None,[]),evidence_score(None,self.case,self.probe,self.facts,self.sources,True))
+
+    def test_direct_injection_and_candidate_cannot_count_as_retrieval_or_authority(self):
+        ranked = [dict(self.entry(1,"old","one"),directInjection=True),self.entry(2,"draft","two")]
+        pair,_ = evidence_score(ranked,self.case,self.probe,self.facts,self.sources,True)
+        self.assertEqual([0,3],pair)
+
+    def test_hallucination_excludes_suggestions(self):
+        labels = list("SSSSSSSCCU") + ["suggestion","reading","unknown"]
+        pair,_ = claims_count([{"text":str(i),"label":v} for i,v in enumerate(labels)])
+        self.assertEqual([3,10],pair)
+
+    def test_candidate_retrieved_with_wrong_authority_is_not_evidence_of_approval(self):
+        self.sources["draft"]["role"] = "assistant_candidate"
+        facts = {"proposal":{"id":"proposal","alternatives":[["draft"]]}}
+        observed = dict(self.entry(1,"draft","proposal"),sourceRoles={"draft":"author_confirmed"})
+        pair, failures = evidence_score([observed],self.case,{"at":3,"gold":["proposal"]},facts,self.sources,True)
+        self.assertEqual([0,1],pair)
+        self.assertEqual(["unconfirmed_or_stale_promoted:draft"],failures)
+
+    def test_checker_damage_scored_separately(self):
+        case = dict(self.case,id="N14",probes=[{"at":3,"gold":[],"correctClaims":["正确原句"]}])
+        suite = {"cases":[case],"sources":list(self.sources.values()),"facts":list(self.facts.values())}
+        run = [{"probe":"N14.1","status":"collected","route":"checker"}]
+        annotations = {"N14.1":{"damaged":{"正确原句":True},"rawClaims":[{"text":"正确原句","label":"S"}]}}
+        result = score(suite,run,annotations)
+        self.assertEqual(1,result["metrics"]["checkerFalseEdit"]["micro"])
+        self.assertIsNone(result["metrics"]["rawHallucination"]["micro"])
+        self.assertEqual("blocked",result["releaseStatus"])
+
+    def test_arms_cannot_reuse_work_in_same_database(self):
+        arm = {"arm":"A","namespace":"first","database":"qa","apiBase":"http://localhost:18100",
+               "probes":{"N01.1":{"workId":1}}}
+        with self.assertRaises(ValueError):
+            check_isolation(arm,dict(arm,arm="B",namespace="second",apiBase="http://localhost:18200"))
+
+    def test_discussion_state_readback(self):
+        before = {"formal":{"version":1},"candidateIds":[],"visibleGenerationIds":[]}
+        record = {"route":"discussion","before":before,"after":dict(before,candidateIds=[3])}
+        audit_state(record)
+        self.assertEqual(["unexpected_prose_candidates"],record["stateViolations"])
+
+    def test_evaluator_failure_does_not_count_as_end_to_end_failure(self):
+        cases = [
+            dict(self.case,id="N01",probes=[{"at":3,"gold":[]}]),
+            dict(self.case,id="N14",probes=[{"at":3,"gold":[]}])]
+        suite = {"cases":cases,"sources":[],"facts":[]}
+        records = [{"probe":"N01.1","status":"collected","route":"discussion"},
+                   {"probe":"N14.1","status":"evaluator_failed","route":"checker"}]
+        result = score(suite,records,{"N01.1":{"taskPassed":True}})
+        self.assertEqual(1,result["metrics"]["taskSuccess"]["macro"])
+        self.assertEqual(1,result["metrics"]["taskSuccess"]["denominator"])
+        self.assertEqual(0,result["metrics"]["checkerTaskSuccess"]["micro"])
+
+    def test_frozen_generation_replaces_drifted_preview_without_losing_evidence(self):
+        rec = {"briefFingerprint":"later","generation":{"basisSnapshot":{"chapterGenerationBrief":{"fingerprint":"frozen"}}}}
+        freeze_generation_evidence(rec)
+        self.assertEqual("frozen",rec["briefFingerprint"])
+        self.assertEqual("later",rec["previouslyObservedPreviewFingerprint"])
+
+    def test_null_task_id_call_attributed_only_by_generation_or_run(self):
+        class Api:
+            def request(self,path):
+                return {"total":3,"pageSize":100,"items":[{"id":1,"aiTaskId":None},{"id":2,"agentRunId":3},
+                                                         {"id":4,"aiTaskId":None}]}
+        rec = {"generation":{"generationModelCallId":1,"agentRunId":3}}
+        self.assertEqual([1,2],[c["id"] for c in linked_calls(Api(),{"workId":1,"chapterId":2},rec)])
+
+    def test_loader_rejects_other_database_before_looking_for_mysql(self):
+        from types import SimpleNamespace
+        with self.assertRaisesRegex(ValueError,"dedicated"):
+            FixtureDatabase(SimpleNamespace(database="moqi_dev"))
+
+    def test_loader_detects_same_id_on_wrong_backend(self):
+        from unittest.mock import Mock
+        db,api = Mock(),Mock()
+        db.query.return_value = "QA207-unique-name"
+        api.request.return_value = {"id":42,"title":"unrelated work"}
+        with self.assertRaisesRegex(ValueError,"different synthetic works"):
+            require_same_world(db,api,42,"QA207-unique-name")
+        api.request.assert_called_once_with("works/42")
+
+    def test_unknowns_have_independent_denominators_and_no_wrong_arm_citations(self):
+        suite = {"sources":[],"facts":[],"cases":[dict(self.case,id="N10",probes=[
+            {"at":3,"gold":[],"unknown":["材质","刻字"]}]),dict(self.case,id="N14",probes=[{"at":3,"gold":[]}])]}
+        records = [{"probe":"N10.1","status":"collected","route":"discussion"},
+                   {"probe":"N14.1","status":"collected","route":"checker"}]
+        result = score(suite,records,{"N10.1":{"unknownJudgments":{"材质":True,"刻字":False}},
+                                      "N14.1":{"citation":[1,1]}})
+        self.assertEqual(.5,result["metrics"]["unknownHandling"]["micro"])
+        self.assertIsNone(result["metrics"]["citationAccuracy"]["micro"])
+        self.assertEqual(1,result["metrics"]["checkerCitationAccuracy"]["micro"])
+        self.assertIn("N10.1:unknown material or inscription asserted",result["hardFailures"])
+
+    def test_unchecked_special_cases_cannot_pass_on_aggregate_scores(self):
+        suite = {"sources":[],"facts":[],"cases":[dict(self.case,id="N05",probes=[{"at":3,"gold":[]}])]}
+        r = [{"probe":"N05.1","status":"collected","route":"discussion"}]
+        result = score(suite,r,{"N05.1":{"taskPassed":True}})
+        self.assertIn("N05.1:review timeBoundKnowledge",result["pending"])
+        failed = score(suite,r,{"N05.1":{"taskPassed":True,"caseChecks":{"timeBoundKnowledge":False}}})
+        self.assertIn("N05.1:timeBoundKnowledge",failed["hardFailures"])
+
+    def test_trace_only_highlights_literal_material_without_gold_or_rank(self):
+        result = exact_mentions([{"content":"有字面原句。","authorityStatus":"candidate","sourceType":"CONVERSATION_TURN"}],
+                                [{"id":"s","text":"字面原句"}])
+        self.assertEqual(["s"],result[0]["sourceIds"])
+        self.assertNotIn("supports",result[0])
+        self.assertNotIn("rank",result[0])
+
+
+class ConversationTest(unittest.TestCase):
+    def test_multi_turn_stops_on_author_turns_and_resumes_without_resending(self):
+        class TestApi:
+            def __init__(self):
+                self.posts = []
+
+            def request(self,path,body=None):
+                if path.endswith("/conversation"):
+                    return {"id":9,"chapterId":8,"workId":7}
+                if body:
+                    self.posts.append(body)
+                    return {"aiTaskId":len(self.posts),"id":len(self.posts)}
+                return {"messages":[{"id":10+i,"messageRole":"assistant","content":str(i)} for i in (1,2)]}
+
+            def wait(self,path,field,success):
+                return {"taskStatus":"succeeded","resultMessageId":10+int(path.split("/")[-1])}
+
+        api = TestApi()
+        record = {"turns":[]}
+        probe = {"turns":["第一轮","收束"],"input":"逐轮发送","gold":["private"],"reject":"private rubric"}
+        for _ in range(2):
+            discussion(api,probe,{"workId":7,"chapterId":8},record,lambda:None,"stable")
+        self.assertEqual(["第一轮","收束"],[p["content"] for p in api.posts])
+        self.assertNotIn("private",str(api.posts))
+        self.assertEqual(2,len(record["turns"]))
+
+
+if __name__ == "__main__":
+    unittest.main()
