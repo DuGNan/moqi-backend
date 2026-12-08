@@ -7,6 +7,14 @@ package com.dugnan.moqi.llm;
  */
 public class LlmProviderException extends RuntimeException {
 
+    /** 供应商正常结束生成，但消息中的业务正文为空。 */
+    public static final class EmptyCompletionException extends LlmProviderException {
+
+        public EmptyCompletionException(LlmResponseMetadata metadata) {
+            super(LlmProviderError.INVALID_RESPONSE, metadata);
+        }
+    }
+
     private final LlmProviderError error;
     private final LlmResponseMetadata metadata;
 

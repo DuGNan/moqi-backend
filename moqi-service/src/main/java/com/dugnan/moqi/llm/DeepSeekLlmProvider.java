@@ -133,6 +133,9 @@ public class DeepSeekLlmProvider implements LlmProvider {
             if (choice == null || choice.message() == null
                     || !StringUtils.hasText(choice.message().content())) {
                 logInvalidStructuredResponse("empty_content", null);
+                if (choice != null && choice.message() != null && choice.finishReason() == ChatCompletionFinishReason.STOP) {
+                    throw new LlmProviderException.EmptyCompletionException(responseMetadata);
+                }
                 throw new LlmProviderException(LlmProviderError.INVALID_RESPONSE, responseMetadata);
             }
             String content = choice.message().content();
