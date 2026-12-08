@@ -40,7 +40,7 @@ class GenerationEntityCardSelectorTest {
         SettingEntryEntity character = setting(101L, 2L, "character", "林风", "[\"阿风\"]", 12L);
         character.setContent("舰桥值班员");
         character.setAttributesJson("""
-                {"affiliation":"长夜号","storyRole":"视角人物","currentState":"受伤",\
+                {"pronoun":"他","lifeStatus":"在世","affiliation":"长夜号","storyRole":"视角人物","currentState":"受伤",\
                  "characterKnowledge":"不知道内鬼身份","firstAppearanceExplanation":"先交代值班职责",\
                  "prohibitedInference":"不得补造军衔"}
                 """);
@@ -55,6 +55,7 @@ class GenerationEntityCardSelectorTest {
             assertThat(card.aliases()).containsExactly("阿风");
             assertThat(card.affiliation()).isEqualTo("长夜号");
             assertThat(card.storyRole()).isEqualTo("视角人物");
+            assertThat(new GenerationEntityCardRenderer().render(card)).contains("代称：他", "生死状态：在世");
             assertThat(card.currentState()).isEqualTo("受伤");
             assertThat(card.characterKnowledge()).isEqualTo("不知道内鬼身份");
             assertThat(card.firstAppearanceExplanation()).isEqualTo("先交代值班职责");

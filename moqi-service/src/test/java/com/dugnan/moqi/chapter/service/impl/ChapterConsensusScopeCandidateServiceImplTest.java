@@ -67,7 +67,7 @@ class ChapterConsensusScopeCandidateServiceImplTest {
         });
 
         ChapterConsensusScopeCandidateServiceImpl service = new ChapterConsensusScopeCandidateServiceImpl(
-                mapper, briefMapper, codec, new ObjectMapper());
+                mapper, briefMapper, codec, new ObjectMapper(), null);
         var result = service.confirm(1L, new ResolveCandidateRequest(0));
 
         assertThat(result.candidateStatus()).isEqualTo("confirmed");
@@ -91,7 +91,7 @@ class ChapterConsensusScopeCandidateServiceImplTest {
         candidate.setDeleted(0);
         when(mapper.selectById(1L)).thenReturn(candidate);
         ChapterConsensusScopeCandidateServiceImpl service = new ChapterConsensusScopeCandidateServiceImpl(
-                mapper, briefMapper, null, null);
+                mapper, briefMapper, null, new ObjectMapper(), null);
 
         assertThatThrownBy(() -> service.confirm(1L, new ResolveCandidateRequest(1)))
                 .isInstanceOf(RuntimeException.class);
@@ -100,7 +100,7 @@ class ChapterConsensusScopeCandidateServiceImplTest {
     }
 
     @Test
-    void confirmsNonChapterCandidateWithoutWritingBrief() {
+    void confirmsNonChapterCandidateAndLinksSetting() {
         ChapterConsensusScopeCandidateEntity candidate = new ChapterConsensusScopeCandidateEntity();
         candidate.setId(1L);
         candidate.setScope("character");
@@ -113,10 +113,19 @@ class ChapterConsensusScopeCandidateServiceImplTest {
             candidate.setVersion(1);
             return 1;
         });
-        ChapterConsensusScopeCandidateServiceImpl service = new ChapterConsensusScopeCandidateServiceImpl(
-                mapper, briefMapper, null, null);
-
-        assertThat(service.confirm(1L, new ResolveCandidateRequest(0)).candidateStatus()).isEqualTo("confirmed");
+        candidate.setWorkId(2L);
+        candidate.setChapterId(3L);
+        candidate.setCandidateContentJson("{\"content\":\"林舟知道仓库已经关闭\"}");
+        var knowledge = org.mockito.Mockito.mock(com.dugnan.moqi.knowledge.service.KnowledgeService.class);
+        var setting = org.mockito.Mockito.mock(com.dugnan.moqi.knowledge.dto.KnowledgeModels.SettingDetail.class);
+        when(setting.id()).thenReturn(42L);
+        when(knowledge.saveSetting(org.mockito.ArgumentMatchers.eq(2L), org.mockito.ArgumentMatchers.isNull(),
+                any())).thenReturn(setting);
+        var service = new ChapterConsensusScopeCandidateServiceImpl(
+                mapper, briefMapper, null, new ObjectMapper(), knowledge);
+        var result = service.confirm(1L, new ResolveCandidateRequest(0, "林舟", null, null, null));
+        assertThat(result.candidateStatus()).isEqualTo("confirmed");
+        assertThat(result.targetRefJson()).contains("42", "setting");
         verify(briefMapper, never()).insert(any(ChapterBriefEntity.class));
     }
 

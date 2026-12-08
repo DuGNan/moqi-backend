@@ -18,6 +18,9 @@ public class GenerationEntityCardRenderer {
         List<String> facts = new ArrayList<>();
         add(facts, card.confirmedDescription());
         addLabeled(facts, "别名", String.join("、", card.aliases()));
+        addLabeled(facts, "性别", card.gender());
+        addLabeled(facts, "代称", card.pronoun());
+        addLabeled(facts, "生死状态", card.lifeStatus());
         addLabeled(facts, "所属", card.affiliation());
         addLabeled(facts, "故事作用", card.storyRole());
         addLabeled(facts, "当前状态", card.currentState());

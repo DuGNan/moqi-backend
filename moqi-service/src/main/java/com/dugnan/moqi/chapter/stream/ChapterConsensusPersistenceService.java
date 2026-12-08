@@ -1,5 +1,6 @@
 package com.dugnan.moqi.chapter.stream;
 
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -157,7 +158,7 @@ public class ChapterConsensusPersistenceService {
             ChapterConsensusScopeCandidateEntity entity = new ChapterConsensusScopeCandidateEntity();
             entity.setWorkId(task.getWorkId()); entity.setChapterId(task.getChapterId()); entity.setBriefId(brief.getId()); entity.setTaskId(task.getId());
             entity.setScope(candidate.scope()); entity.setSourceMessageIdsJson(candidate.sourceMessageIds().toString());
-            entity.setCandidateContentJson("{\"content\":\"" + candidate.content().replace("\\", "\\\\").replace("\"", "\\\"") + "\"}");
+            entity.setCandidateContentJson(JsonNodeFactory.instance.objectNode().put("content", candidate.content()).toString());
             entity.setConfidence(java.math.BigDecimal.valueOf(candidate.confidence())); entity.setCandidateStatus("unknown".equals(candidate.scope()) ? "needs_scope" : "pending");
             entity.setIdempotencyKey(task.getId() + ":" + candidate.scope() + ":" + entity.getCandidateContentJson().hashCode()); entity.setDeleted(0); entity.setVersion(0);
             scopeCandidateMapper.insert(entity);

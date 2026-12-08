@@ -62,6 +62,7 @@ import com.dugnan.moqi.work.mapper.WorkMapper;
 @Service
 public class StoryContextEngineImpl implements StoryContextEngine, StoryContextSnapshotQueryPort {
 
+    private static final String CHARACTER_KNOWLEDGE = "characterKnowledge";
     private static final int SETTING_LIMIT = 100;
     private static final int FORESHADOWING_LIMIT = 100;
     private static final int SUMMARY_LIMIT = 50;
@@ -416,22 +417,62 @@ public class StoryContextEngineImpl implements StoryContextEngine, StoryContextS
         }
     }
 
+    private String identityFacts(SettingEntryEntity setting) {
+        if (setting.getAttributesJson() == null) {
+            return "";
+        }
+        try {
+            JsonNode attributes = objectMapper.readTree(setting.getAttributesJson());
+            if (attributes == null || !attributes.isObject()) {
+                return "";
+            }
+            StringBuilder facts = new StringBuilder();
+            appendFact(facts, attributes, "pronoun", "代称");
+            appendFact(facts, attributes, "lifeStatus", "生死状态");
+            appendFact(facts, attributes, "gender", "性别");
+            appendFact(facts, attributes, "currentState", "当前状态");
+            appendFact(facts, attributes, CHARACTER_KNOWLEDGE, "知情边界");
+            if (attributes.path(CHARACTER_KNOWLEDGE).isTextual()) {
+                facts.append("（以当前章节已发生的信息传递为准，不能用假设的消息来源替代既有事实）");
+            }
+            appendFact(facts, attributes, "prohibitedInference", "禁止推断");
+            return facts.toString();
+        } catch (JsonProcessingException exception) {
+            throw new IllegalStateException("正式设定属性无法解析", exception);
+        }
+    }
+
+    private void appendFact(StringBuilder facts, JsonNode attributes, String key, String label) {
+        JsonNode value = attributes.path(key);
+        if (value.isTextual() && !value.asText().isBlank()) {
+            facts.append("；").append(label).append("：").append(value.asText());
+        }
+    }
+
     private void addKnowledge(List<Candidate> candidates, StoryContextBuildCommand command, ChapterEntity chapter) {
         settingMapper.selectList(new LambdaQueryWrapper<SettingEntryEntity>()
                         .eq(SettingEntryEntity::getWorkId, command.workId())
                         .eq(SettingEntryEntity::getEntryStatus, "active")
                         .eq(SettingEntryEntity::getDeleted, 0)
+                        .apply(chapter != null && chapter.getChapterNo() != null,
+                                "(source_chapter_id IS NULL OR source_chapter_id IN "
+                                        + "(SELECT id FROM chapters WHERE work_id = {0} AND chapter_no <= {1} AND deleted = 0))",
+                                command.workId(), chapter == null ? null : chapter.getChapterNo())
                         .orderByDesc(SettingEntryEntity::getGmtModified)
                         .orderByDesc(SettingEntryEntity::getId)
                         .last("LIMIT " + SETTING_LIMIT))
                 .forEach(setting -> add(candidates, StoryContextSourceType.SETTING_ENTRY, id(setting.getId()), "SYSTEM",
-                        setting.getName() + "：" + setting.getContent(), false,
+                        setting.getName() + "：" + setting.getContent() + identityFacts(setting), false,
                         proseRelevancePriority(command, 800, setting.getName(), setting.getContent()), 200,
                         setting.getVersion(), setting.getGmtModified(), Category.KNOWLEDGE));
         foreshadowingMapper.selectList(new LambdaQueryWrapper<ForeshadowingItemEntity>()
                         .eq(ForeshadowingItemEntity::getWorkId, command.workId())
                         .ne(ForeshadowingItemEntity::getStatus, "abandoned")
                         .eq(ForeshadowingItemEntity::getDeleted, 0)
+                        .apply(chapter != null && chapter.getChapterNo() != null,
+                                "(source_chapter_id IS NULL OR source_chapter_id IN "
+                                        + "(SELECT id FROM chapters WHERE work_id = {0} AND chapter_no <= {1} AND deleted = 0))",
+                                command.workId(), chapter == null ? null : chapter.getChapterNo())
                         .orderByDesc(ForeshadowingItemEntity::getGmtModified)
                         .orderByDesc(ForeshadowingItemEntity::getId)
                         .last("LIMIT " + FORESHADOWING_LIMIT))

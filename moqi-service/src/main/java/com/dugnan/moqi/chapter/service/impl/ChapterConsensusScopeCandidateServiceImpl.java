@@ -1,5 +1,8 @@
 package com.dugnan.moqi.chapter.service.impl;
 
+import com.dugnan.moqi.knowledge.service.KnowledgeService;
+import com.dugnan.moqi.knowledge.dto.KnowledgeModels.CreateForeshadowingRequest;
+import com.dugnan.moqi.knowledge.dto.KnowledgeModels.SaveSettingRequest;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -35,6 +38,8 @@ import com.dugnan.moqi.common.exception.BusinessException;
 @Service
 public class ChapterConsensusScopeCandidateServiceImpl implements ChapterConsensusScopeCandidateService {
 
+    private static final int MAX_ASSET_NAME_LENGTH = 128;
+    private static final String SCOPE_FORESHADOWING = "foreshadowing";
     private static final String STATUS_NEEDS_SCOPE = "needs_scope";
     private static final String STATUS_PENDING = "pending";
     private static final String STATUS_CONFIRMED = "confirmed";
@@ -46,9 +51,11 @@ public class ChapterConsensusScopeCandidateServiceImpl implements ChapterConsens
     private final ChapterConsensusCodec codec;
     private final ObjectMapper objectMapper;
 
+    private final KnowledgeService knowledgeService;
+
     /** 仅供既有轻量单元测试使用。 */
     public ChapterConsensusScopeCandidateServiceImpl(ChapterConsensusScopeCandidateMapper mapper) {
-        this(mapper, null, null, null);
+        this(mapper, null, null, null, null);
     }
 
     @Autowired
@@ -56,7 +63,9 @@ public class ChapterConsensusScopeCandidateServiceImpl implements ChapterConsens
             ChapterConsensusScopeCandidateMapper mapper,
             ChapterBriefMapper briefMapper,
             ChapterConsensusCodec codec,
-            ObjectMapper objectMapper) {
+            ObjectMapper objectMapper,
+            KnowledgeService knowledgeService) {
+        this.knowledgeService = knowledgeService;
         this.mapper = mapper;
         this.briefMapper = briefMapper;
         this.codec = codec;
@@ -96,6 +105,8 @@ public class ChapterConsensusScopeCandidateServiceImpl implements ChapterConsens
         ChapterConsensusScopeCandidateEntity candidate = requirePending(id, request);
         if (SCOPE_CHAPTER.equals(candidate.getScope())) {
             createChapterBriefDraft(candidate);
+        } else {
+            candidate.setTargetRefJson(confirmAsset(candidate, request));
         }
         update(candidate, STATUS_CONFIRMED, null);
         return view(require(id));
@@ -192,6 +203,57 @@ public class ChapterConsensusScopeCandidateServiceImpl implements ChapterConsens
         return -1;
     }
 
+    private String confirmAsset(ChapterConsensusScopeCandidateEntity candidate, ResolveCandidateRequest request) {
+        String content;
+        try {
+            JsonNode payload = objectMapper.readTree(candidate.getCandidateContentJson());
+            JsonNode value = payload == null ? null : payload.get("content");
+            if (value == null || !value.isTextual() || value.asText().isBlank()) {
+                throw invalid("作品级候选缺少内容");
+            }
+            content = value.asText().strip();
+        } catch (JsonProcessingException exception) {
+            throw invalid("作品级候选内容无法解析");
+        }
+        boolean missingMergeTarget = request.assetName() == null || request.settingVersion() == null;
+        if (request.settingId() != null && missingMergeTarget) {
+            throw invalid("合并正式设定需要名称及目标版本");
+        }
+        String name = request.assetName() == null
+                ? content.lines().findFirst().orElseThrow() : request.assetName().strip();
+        if (name.isBlank()) {
+            throw invalid("正式资产名称不能为空");
+        }
+        if (name.codePointCount(0, name.length()) > MAX_ASSET_NAME_LENGTH) {
+            if (request.assetName() != null) {
+                throw invalid("正式资产名称超过 128 字");
+            }
+            name = name.substring(0, name.offsetByCodePoints(0, MAX_ASSET_NAME_LENGTH));
+        }
+        Long assetId;
+        String type;
+        if (SCOPE_FORESHADOWING.equals(candidate.getScope())) {
+            if (request.settingId() != null || request.attributes() != null) {
+                throw invalid("伏笔候选不能合并到人物设定");
+            }
+            assetId = knowledgeService.createForeshadowing(candidate.getWorkId(), new CreateForeshadowingRequest(
+                    candidate.getChapterId(), name, content, null, null, null, "planted", null)).id();
+            type = SCOPE_FORESHADOWING;
+        } else {
+            String settingType = switch (candidate.getScope()) {
+                case "character" -> "character";
+                case "world" -> "rule";
+                case "setting", "plot" -> "other";
+                default -> throw invalid("请先确定候选作用域");
+            };
+            assetId = knowledgeService.saveSetting(candidate.getWorkId(), request.settingId(),
+                    new SaveSettingRequest(settingType, name, content, request.attributes(), candidate.getChapterId(),
+                            request.settingVersion())).id();
+            type = "setting";
+        }
+        return objectMapper.createObjectNode().put("type", type).put("id", assetId).toString();
+    }
+
     private void update(ChapterConsensusScopeCandidateEntity candidate, String status, String scope) {
         int changed = mapper.update(null, new UpdateWrapper<ChapterConsensusScopeCandidateEntity>()
                 .eq("id", candidate.getId())
@@ -199,6 +261,8 @@ public class ChapterConsensusScopeCandidateServiceImpl implements ChapterConsens
                 .eq("version", candidate.getVersion())
                 .eq("candidate_status", candidate.getCandidateStatus())
                 .set("candidate_status", status)
+                .set(STATUS_CONFIRMED.equals(status) && candidate.getTargetRefJson() != null,
+                        "target_ref_json", candidate.getTargetRefJson())
                 .set(scope != null, "scope", scope)
                 .setSql("version = version + 1"));
         if (changed != 1) {
@@ -215,7 +279,7 @@ public class ChapterConsensusScopeCandidateServiceImpl implements ChapterConsens
     }
 
     private boolean validScope(String scope) {
-        return List.of(SCOPE_CHAPTER, "character", "setting", "plot", "world", "foreshadowing", "unknown")
+        return scope != null && List.of(SCOPE_CHAPTER, "character", "setting", "plot", "world", SCOPE_FORESHADOWING)
                 .contains(scope);
     }
 
@@ -230,6 +294,6 @@ public class ChapterConsensusScopeCandidateServiceImpl implements ChapterConsens
     private CandidateView view(ChapterConsensusScopeCandidateEntity value) {
         return new CandidateView(value.getId(), value.getWorkId(), value.getChapterId(), value.getScope(),
                 value.getCandidateStatus(), value.getCandidateContentJson(), value.getConfidence(), value.getVersion(),
-                value.getGmtModified());
+                value.getGmtModified(), value.getTargetRefJson());
     }
 }

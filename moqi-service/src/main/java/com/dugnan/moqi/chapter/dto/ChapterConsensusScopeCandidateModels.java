@@ -12,8 +12,14 @@ import java.util.List;
 public final class ChapterConsensusScopeCandidateModels {
     private ChapterConsensusScopeCandidateModels() { }
     public record CandidateView(Long id, Long workId, Long chapterId, String scope, String candidateStatus,
-            String candidateContentJson, BigDecimal confidence, Integer version, LocalDateTime gmtModified) { }
+            String candidateContentJson, BigDecimal confidence, Integer version, LocalDateTime gmtModified, String targetRefJson) { }
     public record CandidateList(Long workId, List<CandidateView> candidates) { }
     public record ResolveScopeRequest(Integer baseVersion, String scope) { }
-    public record ResolveCandidateRequest(Integer baseVersion) { }
+    public record ResolveCandidateRequest(Integer baseVersion, String assetName, Long settingId,
+            Integer settingVersion, com.fasterxml.jackson.databind.JsonNode attributes) {
+
+        public ResolveCandidateRequest(Integer baseVersion) {
+            this(baseVersion, null, null, null, null);
+        }
+    }
 }

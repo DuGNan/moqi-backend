@@ -1,5 +1,6 @@
 package com.dugnan.moqi.knowledge.service.impl;
 
+import com.dugnan.moqi.knowledge.SettingAttributes;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.LocalDateTime;
@@ -683,6 +684,7 @@ public class KnowledgeExtractionServiceImpl implements KnowledgeExtractionServic
         }
         if (TYPE_SETTING.equals(type)) {
             requiredAllowed(payload, "settingType", SETTING_TYPES);
+            SettingAttributes.merge(objectMapper, null, objectMapper.valueToTree(payload.get("attributes")));
             requiredText(payload, "name", MAX_TITLE_LENGTH);
             requiredText(payload, "content", MAX_TEXT_LENGTH);
             return;
@@ -971,8 +973,10 @@ public class KnowledgeExtractionServiceImpl implements KnowledgeExtractionServic
             String resolution,
             Long mergeTargetId) {
         if (Set.of(RESOLUTION_MERGE, RESOLUTION_REPLACE).contains(resolution)) {
-            SettingEntryEntity target = requireSetting(
+            SettingEntryEntity target = lockDecisionTarget(settingMapper,
                     conflictTarget(candidate, mergeTargetId), candidate.getWorkId());
+            target.setAttributesJson(SettingAttributes.merge(objectMapper, target.getAttributesJson(),
+                    objectMapper.valueToTree(payload.get("attributes"))));
             target.setSettingType(text(payload, "settingType"));
             target.setName(text(payload, "name"));
             target.setContent(text(payload, "content"));
@@ -986,7 +990,8 @@ public class KnowledgeExtractionServiceImpl implements KnowledgeExtractionServic
         target.setName(text(payload, "name"));
         target.setAliasesJson("[]");
         target.setContent(text(payload, "content"));
-        target.setAttributesJson("{}");
+        target.setAttributesJson(SettingAttributes.merge(objectMapper, null,
+                objectMapper.valueToTree(payload.get("attributes"))));
         target.setSourceChapterId(candidate.getChapterId());
         // source_candidate_id 仅引用 setting_candidates；故事知识来源由本候选的 confirmed_target_id 追溯。
         target.setEntryStatus("active");
@@ -1158,7 +1163,8 @@ public class KnowledgeExtractionServiceImpl implements KnowledgeExtractionServic
             case TYPE_CHAPTER_SUMMARY -> Set.of("summary", "characterChanges", "openQuestions");
             case TYPE_KEY_EVENT -> Set.of("title", "content", "eventType", "occurredOrder",
                     "relatedSettingIds", "relatedForeshadowingIds");
-            case TYPE_SETTING -> Set.of("settingType", "name", "content");
+            case TYPE_SETTING -> payload.containsKey("attributes")
+                    ? Set.of("settingType", "name", "content", "attributes") : Set.of("settingType", "name", "content");
             case TYPE_FORESHADOWING -> Set.of(FIELD_ACTION, "title", "description");
             default -> Set.of();
         };
