@@ -87,7 +87,8 @@ public class ChapterGenerationBriefServiceImpl implements ChapterGenerationBrief
                                 card.entityId(), card.type(), card.name(), card.aliases(), card.affiliation(),
                                 card.storyRole(), card.currentState(), card.characterKnowledge(),
                                 card.firstAppearanceExplanation(), card.prohibitedInference(),
-                                card.firstEstablishedInChapter(), card.confirmedDescription(), card.sourceVersion()))
+                                card.firstEstablishedInChapter(), card.confirmedDescription(), card.sourceVersion(),
+                                card.gender(), card.pronoun(), card.lifeStatus()))
                         .toList());
     }
 }

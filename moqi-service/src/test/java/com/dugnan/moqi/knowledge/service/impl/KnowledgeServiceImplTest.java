@@ -232,6 +232,7 @@ class KnowledgeServiceImplTest {
     void confirmsCandidateByMergingExistingSetting() {
         SettingCandidateEntity candidate = candidate(501L, 1L, "pending");
         SettingEntryEntity setting = setting(301L, 1L);
+        setting.setAttributesJson("{\"role\":\"lead\"}");
         when(candidateMapper.selectByIdForUpdate(501L)).thenReturn(candidate);
         when(settingMapper.selectById(301L)).thenReturn(setting);
         when(settingMapper.update(isNull(), org.mockito.ArgumentMatchers.<Wrapper<SettingEntryEntity>>any()))
@@ -241,10 +242,12 @@ class KnowledgeServiceImplTest {
 
         var result = service.confirmSettingCandidate(
                 501L,
-                new ConfirmSettingRequest("character", "林风", "合并后的正文", 301L));
+                new ConfirmSettingRequest("character", "林风", "合并后的正文", 301L,
+                        new ObjectMapper().createObjectNode().put("pronoun", "他")));
 
         assertThat(result.settingId()).isEqualTo(301L);
         assertThat(setting.getContent()).isEqualTo("合并后的正文");
+        assertThat(setting.getAttributesJson()).contains("pronoun", "schemaVersion", "role", "lead");
         verify(settingMapper).update(isNull(), org.mockito.ArgumentMatchers.<Wrapper<SettingEntryEntity>>any());
         verify(candidateMapper).update(
                 isNull(),

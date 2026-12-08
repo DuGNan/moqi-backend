@@ -45,7 +45,16 @@ public final class KnowledgeModels {
             String settingType,
             String name,
             String content,
-            Long mergeToSettingId) {
+            Long mergeToSettingId,
+            JsonNode attributes) {
+
+        public ConfirmSettingRequest(String settingType, String name, String content, Long mergeToSettingId) {
+            this(settingType, name, content, mergeToSettingId, null);
+        }
+    }
+
+    public record SaveSettingRequest(String settingType, String name, String content, JsonNode attributes,
+            Long sourceChapterId, Integer baseVersion) {
     }
 
     public record ConfirmSettingResult(
@@ -79,6 +88,7 @@ public final class KnowledgeModels {
             Long sourceChapterId,
             Long sourceCandidateId,
             String entryStatus,
+            Integer version,
             LocalDateTime gmtCreate,
             LocalDateTime gmtModified) {
     }

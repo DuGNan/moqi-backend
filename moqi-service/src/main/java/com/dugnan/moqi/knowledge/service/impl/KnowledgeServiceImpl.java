@@ -1,5 +1,7 @@
 package com.dugnan.moqi.knowledge.service.impl;
 
+import com.dugnan.moqi.knowledge.dto.KnowledgeModels.SaveSettingRequest;
+import com.dugnan.moqi.knowledge.SettingAttributes;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Set;
@@ -64,6 +66,7 @@ public class KnowledgeServiceImpl implements KnowledgeService {
     private static final Set<String> ENTRY_STATUSES = Set.of(STATUS_ACTIVE, "deprecated");
     private static final Set<String> FORESHADOWING_STATUSES =
             Set.of("planted", "pending_payoff", "paid_off", "abandoned");
+    private static final int MAX_SETTING_NAME_LENGTH = 255;
     private static final int DEFAULT_PAGE = 1;
     private static final int DEFAULT_PAGE_SIZE = 50;
     private static final int MAX_PAGE_SIZE = 100;
@@ -106,6 +109,49 @@ public class KnowledgeServiceImpl implements KnowledgeService {
         this.summaryMapper = summaryMapper;
         this.eventMapper = eventMapper;
         this.objectMapper = objectMapper;
+    }
+
+    @Override
+    @Transactional(rollbackFor = RuntimeException.class)
+    public SettingDetail saveSetting(Long workId, Long settingId, SaveSettingRequest request) {
+        requireWork(workId);
+        if (request == null) {
+            throw badRequest("缺少设定内容");
+        }
+        SettingEntryEntity setting;
+        if (settingId == null) {
+            setting = new SettingEntryEntity();
+            setting.setWorkId(workId);
+            setting.setVersion(0);
+            setting.setDeleted(0);
+            setting.setAliasesJson("[]");
+            setting.setEntryStatus(STATUS_ACTIVE);
+            if (request.sourceChapterId() != null) {
+                requireChapterInWork(request.sourceChapterId(), workId, "设定来源章节不属于当前作品");
+                setting.setSourceChapterId(request.sourceChapterId());
+            }
+        } else {
+            setting = requireSetting(settingId, workId);
+            if (!Integer.valueOf(version(setting.getVersion())).equals(request.baseVersion())) {
+                throw concurrentCandidateChange();
+            }
+        }
+        setting.setSettingType(requiredSettingType(request.settingType()));
+        String name = requiredText(request.name(), "设定名称不能为空");
+        if (name.codePointCount(0, name.length()) > MAX_SETTING_NAME_LENGTH) {
+            throw badRequest("设定名称超过 255 字");
+        }
+        setting.setName(name);
+        setting.setContent(requiredText(request.content(), "设定内容不能为空"));
+        setting.setAttributesJson(SettingAttributes.merge(objectMapper, setting.getAttributesJson(), request.attributes()));
+        if (settingId == null) {
+            if (settingMapper.insert(setting) != 1) {
+                throw concurrentCandidateChange();
+            }
+        } else {
+            updateMergedSetting(setting);
+        }
+        return settingDetail(setting);
     }
 
     @Override
@@ -166,6 +212,7 @@ public class KnowledgeServiceImpl implements KnowledgeService {
                 : requireSetting(mergeToSettingId, candidate.getWorkId());
         setting.setSettingType(settingType);
         setting.setName(name);
+        setting.setAttributesJson(SettingAttributes.merge(objectMapper, setting.getAttributesJson(), request.attributes()));
         setting.setContent(content);
         setting.setEntryStatus(STATUS_ACTIVE);
         if (setting.getId() == null) {
@@ -373,6 +420,7 @@ public class KnowledgeServiceImpl implements KnowledgeService {
                 .set("setting_type", setting.getSettingType())
                 .set("name", setting.getName())
                 .set("content", setting.getContent())
+                .set("attributes_json", setting.getAttributesJson())
                 .set("entry_status", setting.getEntryStatus())
                 .set("version", nextVersion)
                 .set("gmt_modified", modifiedAt);
@@ -702,7 +750,7 @@ public class KnowledgeServiceImpl implements KnowledgeService {
         return new SettingDetail(
                 entity.getId(), entity.getWorkId(), entity.getSettingType(), entity.getName(),
                 json(entity.getAliasesJson(), true), entity.getContent(), json(entity.getAttributesJson(), false),
-                entity.getSourceChapterId(), entity.getSourceCandidateId(), entity.getEntryStatus(),
+                entity.getSourceChapterId(), entity.getSourceCandidateId(), entity.getEntryStatus(), entity.getVersion(),
                 entity.getGmtCreate(), entity.getGmtModified());
     }
 

@@ -56,7 +56,7 @@ public class GenerationEntityCardSelector {
         List<Reference> references = references(scenes);
         Map<Long, SettingEntryEntity> explicit = explicitSettings(references);
         validateExplicit(workId, references, explicit);
-        List<SettingEntryEntity> available = availableSettings(workId);
+        List<SettingEntryEntity> available = availableSettings(workId, chapterNo);
         Map<Long, RankedCard> selected = new LinkedHashMap<>();
         Map<String, GenerationEntityCard> safeReferences = new LinkedHashMap<>();
 
@@ -85,11 +85,14 @@ public class GenerationEntityCardSelector {
         return new Selection(cards, sourceRefs);
     }
 
-    private List<SettingEntryEntity> availableSettings(Long workId) {
+    private List<SettingEntryEntity> availableSettings(Long workId, Integer chapterNo) {
         return settingMapper.selectList(new LambdaQueryWrapper<SettingEntryEntity>()
                         .eq(SettingEntryEntity::getWorkId, workId)
                         .eq(SettingEntryEntity::getEntryStatus, STATUS_ACTIVE)
                         .eq(SettingEntryEntity::getDeleted, 0)
+                        .apply(chapterNo != null, "(source_chapter_id IS NULL OR source_chapter_id IN "
+                                + "(SELECT id FROM chapters WHERE work_id = {0} AND chapter_no <= {1} AND deleted = 0))",
+                                workId, chapterNo)
                         .orderByAsc(SettingEntryEntity::getId))
                 .stream()
                 .filter(this::isActive)
@@ -131,6 +134,9 @@ public class GenerationEntityCardSelector {
             Map<Long, RankedCard> selected,
             Map<String, GenerationEntityCard> safeReferences) {
         if (reference.settingEntryId() != null) {
+            if (available.stream().noneMatch(setting -> reference.settingEntryId().equals(setting.getId()))) {
+                throw new BusinessException(ErrorCode.SCENE_PLAN_SOURCE_STALE, "场景规划引用了当前章不可见的设定");
+            }
             put(selected, card(explicit.get(reference.settingEntryId()), chapterId, chapterNo), 0);
             return;
         }
@@ -187,7 +193,8 @@ public class GenerationEntityCardSelector {
                 attribute(attributes, "characterKnowledge", "knowledgeBoundary", "角色认知边界"),
                 attribute(attributes, "firstAppearanceExplanation", "first_appearance", "首次出现说明"),
                 attribute(attributes, "prohibitedInference", "doNotInfer", "禁止推断"),
-                firstEstablished, setting.getContent(), String.valueOf(setting.getVersion()));
+                firstEstablished, setting.getContent(), String.valueOf(setting.getVersion()),
+                attribute(attributes, "gender"), attribute(attributes, "pronoun"), attribute(attributes, "lifeStatus"));
     }
 
     private Set<String> names(SettingEntryEntity setting) {

@@ -1,5 +1,7 @@
 package com.dugnan.moqi.knowledge.service;
 
+import com.dugnan.moqi.knowledge.dto.KnowledgeModels.SettingDetail;
+import com.dugnan.moqi.knowledge.dto.KnowledgeModels.SaveSettingRequest;
 import com.dugnan.moqi.knowledge.dto.KnowledgeModels.ChapterKeyEventList;
 import com.dugnan.moqi.knowledge.dto.KnowledgeModels.ChapterSummaryDetail;
 import com.dugnan.moqi.knowledge.dto.KnowledgeModels.ConfirmSettingRequest;
@@ -18,6 +20,16 @@ import com.dugnan.moqi.knowledge.dto.KnowledgeModels.SettingList;
  * @description 定义第一版作品与章节知识层业务能力。
  */
 public interface KnowledgeService {
+
+    /**
+     * 创建或按作者所见版本更新作品设定。
+     *
+     * @param workId 作品 ID
+     * @param settingId 正式设定 ID，新建时为空
+     * @param request 作者确认的内容与属性
+     * @return 已保存的设定及其版本
+     */
+    SettingDetail saveSetting(Long workId, Long settingId, SaveSettingRequest request);
 
     /**
      * 按条件查询作品设定候选。

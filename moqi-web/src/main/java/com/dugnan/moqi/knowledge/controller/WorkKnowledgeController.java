@@ -1,5 +1,8 @@
 package com.dugnan.moqi.knowledge.controller;
 
+import org.springframework.web.bind.annotation.PutMapping;
+import com.dugnan.moqi.knowledge.dto.KnowledgeModels.SettingDetail;
+import com.dugnan.moqi.knowledge.dto.KnowledgeModels.SaveSettingRequest;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -26,6 +29,17 @@ import com.dugnan.moqi.knowledge.service.KnowledgeService;
 public class WorkKnowledgeController {
 
     private final KnowledgeService knowledgeService;
+
+    @PostMapping("/{workId}/settings")
+    public ApiResponse<SettingDetail> createSetting(@PathVariable Long workId, @RequestBody SaveSettingRequest request) {
+        return ApiResponse.success(knowledgeService.saveSetting(workId, null, request));
+    }
+
+    @PutMapping("/{workId}/settings/{settingId}")
+    public ApiResponse<SettingDetail> editSetting(@PathVariable Long workId, @PathVariable Long settingId,
+            @RequestBody SaveSettingRequest request) {
+        return ApiResponse.success(knowledgeService.saveSetting(workId, settingId, request));
+    }
 
     /**
      * 创建作品知识层控制器。

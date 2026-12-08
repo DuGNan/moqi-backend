@@ -127,6 +127,27 @@ class KnowledgeExtractionServiceImplTest {
     }
 
     @Test
+    void characterAttributesBecomeAuthoritativeOnlyAtRelease() {
+        var candidate = stagedSummary();
+        candidate.setCandidateType("setting");
+        candidate.setCandidateStatus("pending");
+        candidate.setDecisionResolution(null);
+        candidate.setPayloadJson("""
+                {"settingType":"character","name":"林舟","content":"在码头工作",
+                 "attributes":{"pronoun":"他","lifeStatus":"在世","characterKnowledge":"只知道箱子失踪"}}
+                """);
+        service.confirm(14L, new com.dugnan.moqi.knowledge.dto.KnowledgeExtractionModels.ConfirmCandidateRequest(
+                0, "create", null, null));
+        verifyNoInteractions(settingMapper);
+        candidate.setCandidateStatus("confirmed");
+        candidate.setDecisionResolution("create");
+        service.activateReleaseKnowledge(1L, 12L, 9L, null);
+        var inserted = org.mockito.ArgumentCaptor.forClass(com.dugnan.moqi.knowledge.entity.SettingEntryEntity.class);
+        verify(settingMapper).insert(inserted.capture());
+        assertThat(inserted.getValue().getAttributesJson()).contains("pronoun", "lifeStatus", "只知道箱子失踪");
+    }
+
+    @Test
     void releaseRejectsChangedSummaryTargetBeforeWriting() {
         var candidate = stagedSummary();
         candidate.setDecisionResolution("replace");
