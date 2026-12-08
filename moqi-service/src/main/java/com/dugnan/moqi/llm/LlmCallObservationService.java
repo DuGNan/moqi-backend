@@ -11,6 +11,10 @@ import java.util.Locale;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -28,6 +32,33 @@ import com.dugnan.moqi.llm.mapper.LlmModelPriceMapper;
  */
 @Service
 public class LlmCallObservationService {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(LlmCallObservationService.class);
+
+    @Value("${moqi.eval.capture-model-output:false}")
+    private boolean captureModelOutput;
+
+    boolean capturesOutput(LlmCallContext context) {
+        return captureModelOutput && switch (context.workflowType()) {
+            case "conversation_reply" -> "generate_reply".equals(context.operationType())
+                    || "review_reply".equals(context.operationType());
+            case "novel_agent_eval" -> "review_reply".equals(context.operationType());
+            case "scene_plan_generation" -> "generate_candidate".equals(context.operationType());
+            case "scene_novel_generation" -> "generate_chapter".equals(context.operationType());
+            case "chapter_generation_evaluation_v1" -> "semantic_evaluate".equals(context.operationType())
+                    || "re_evaluate".equals(context.operationType());
+            default -> false;
+        };
+    }
+
+    void recordEvalOutput(Long callId, LlmEvalOutput output, String apiKey) {
+        try {
+            output.persist(callMapper, callId, apiKey);
+        } catch (DataAccessException exception) {
+            LOGGER.warn("评测模型输出写入失败，callId={}, errorType={}", callId,
+                    exception.getClass().getSimpleName());
+        }
+    }
 
     private static final BigDecimal ONE_MILLION = BigDecimal.valueOf(1_000_000L);
     private static final int MAX_ERROR_LENGTH = 500;

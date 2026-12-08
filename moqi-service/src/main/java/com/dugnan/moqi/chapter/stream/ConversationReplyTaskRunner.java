@@ -331,7 +331,8 @@ public class ConversationReplyTaskRunner {
         if (reviewRequired) {
             ensureCompleteReviewText(streamResult);
             String reviewed = reviewReply(task, state, taskInput, contextSnapshot, executionConfig,
-                    provider.capabilities().maxContextTokens(), provider.capabilities().maxOutputTokens());
+                    provider.capabilities().maxContextTokens(), provider.capabilities().maxOutputTokens(),
+                    streamResult.metadata() == null ? null : streamResult.metadata().modelCallId());
             response.setLength(0);
             response.append(reviewed);
         }
@@ -377,7 +378,7 @@ public class ConversationReplyTaskRunner {
     private String reviewReply(
             AiTaskEntity task, ProviderCallState state, ConversationReplyTaskInputV1 taskInput,
             StoryContextSnapshot snapshot, LlmExecutionConfig executionConfig,
-            Integer contextLimit, Integer outputLimit) {
+            Integer contextLimit, Integer outputLimit, Long generationCallId) {
         String draft = state.response.toString();
         if (!StringUtils.hasText(draft)) {
             throw new StructuredOutputException("候选回复为空，无法校验");
@@ -385,6 +386,7 @@ public class ConversationReplyTaskRunner {
         Map<String, Object> audit = new LinkedHashMap<>();
         audit.put("draft", draft);
         audit.put("generationRequest", state.generationRequest);
+        audit.put("generationCallId", generationCallId);
         List<Map<String, Object>> stages = new ArrayList<>();
         audit.put("stages", stages);
         String facts = ChapterReplyGrounding.usesCombinedReview(taskInput) ? draft
@@ -430,8 +432,9 @@ public class ConversationReplyTaskRunner {
         stage.put("attempts", attempts);
         for (int attempt = 1; attempt <= MAX_REVIEW_ATTEMPTS; attempt++) {
             ensureRunning(task);
-            String raw = requestReview(task, state, taskInput, snapshot, executionConfig, request, attempt, phase);
             Map<String, Object> record = new LinkedHashMap<>();
+            String raw = requestReview(task, state, taskInput, snapshot, executionConfig, request,
+                    attempt, phase, record);
             record.put("request", request);
             record.put("raw", raw);
             attempts.add(record);
@@ -483,7 +486,8 @@ public class ConversationReplyTaskRunner {
     }
 
     private String requestReview(AiTaskEntity task, ProviderCallState state, ConversationReplyTaskInputV1 taskInput,
-            StoryContextSnapshot snapshot, LlmExecutionConfig executionConfig, LlmRequest request, int attempt, String phase) {
+            StoryContextSnapshot snapshot, LlmExecutionConfig executionConfig, LlmRequest request,
+            int attempt, String phase, Map<String, Object> auditAttempt) {
         LlmProvider reviewer = providerFactory.createObserved(executionConfig,
                 LlmCallContext.builder(TASK_TYPE, "review_reply")
                         .workId(task.getWorkId()).chapterId(task.getChapterId()).aiTaskId(task.getId())
@@ -504,6 +508,9 @@ public class ConversationReplyTaskRunner {
         ensureRunning(task);
         ensureCompleted(review);
         ensureCompleteReviewText(review);
+        if (review.metadata() != null) {
+            auditAttempt.put("callId", review.metadata().modelCallId());
+        }
         return raw.toString();
     }
 

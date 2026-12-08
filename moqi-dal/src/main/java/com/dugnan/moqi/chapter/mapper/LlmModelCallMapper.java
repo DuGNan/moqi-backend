@@ -4,6 +4,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
@@ -16,6 +17,23 @@ import com.dugnan.moqi.llm.dto.LlmCallAggregateRow;
  * @description 提供模型调用审计记录的数据访问能力。
  */
 public interface LlmModelCallMapper extends BaseMapper<LlmModelCallEntity> {
+
+    /**
+     * 在专用评测数据库写入单次模型调用的文本证据。
+     *
+     * @param callId 模型调用 ID
+     * @param output 有界且已脱敏的文本
+     * @param truncated 文本是否超过采集上限
+     * @param redacted 文本是否包含脱敏处理
+     * @return 实际插入的记录数
+     */
+    @Insert("""
+            INSERT INTO llm_eval_output_evidence (call_id, output_text, truncated, redacted)
+            SELECT #{callId}, #{output}, #{truncated}, #{redacted}
+            WHERE REGEXP_LIKE(DATABASE(), '^moqi_(issue_207|qa_207)(_[a-z0-9_]+)?$', 'c')
+            """)
+    int insertEvalOutput(@Param("callId") Long callId, @Param("output") String output,
+            @Param("truncated") boolean truncated, @Param("redacted") boolean redacted);
 
     /**
      * 查询同一逻辑调用已使用的最大尝试序号。

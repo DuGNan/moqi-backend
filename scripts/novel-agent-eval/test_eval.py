@@ -1,8 +1,10 @@
+import json
 import unittest
+from unittest.mock import Mock
 
 from run import audit_state, discussion, freeze_generation_evidence, linked_calls
 from prepare import FixtureDatabase, require_same_world
-from trace import exact_mentions, frozen_ranking
+from trace import exact_mentions, frozen_ranking, output_pair
 from score import aggregate, check_isolation, claims_count, evidence_score, score
 
 
@@ -13,6 +15,29 @@ class EvidenceTest(unittest.TestCase):
         data = {"strategy":"test","top5":[{"rank":1,"text":"source omitted by budget"}]}
         self.assertEqual(data,frozen_ranking({"retrieval":data,"items":[]})["retrieval"])
         self.assertEqual("invalid",frozen_ranking({"retrieval":{"top5":[{"rank":2}]}})["rankStatus"])
+
+    def test_output_pair_keeps_multiline_payload_and_separate_terminal_status(self):
+        db = Mock()
+        db.query.return_value = json.dumps({
+            "text": "首行\\n次行\n末行", "truncated": 0, "redacted": 0,
+            "finishReason": "length", "callStatus": "succeeded"
+        })
+
+        result = output_pair(db, {"callId": 17}, "最终返回", True)
+
+        self.assertEqual("首行\\n次行\n末行", result["rawOutput"]["text"])
+        self.assertEqual("partial", result["rawOutput"]["status"])
+        self.assertEqual({"status": "observed", "value": "最终返回"}, result["finalOutput"])
+        self.assertIn("c.id=17", db.query.call_args.args[0])
+
+    def test_output_pair_supports_a_historical_database(self):
+        db = Mock()
+
+        result = output_pair(db, {"callId": 17}, "历史返回", False)
+
+        self.assertEqual("unobservable", result["rawOutput"]["status"])
+        self.assertEqual("observed", result["finalOutput"]["status"])
+        db.query.assert_not_called()
 
     def setUp(self):
         self.sources = {sid:{"id":sid,"work":work,"chapter":at} for sid,work,at in [

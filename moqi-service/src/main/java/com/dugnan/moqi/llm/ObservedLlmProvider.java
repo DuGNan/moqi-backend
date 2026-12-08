@@ -32,8 +32,10 @@ final class ObservedLlmProvider implements LlmProvider {
     public LlmResponse generate(LlmRequest request) {
         LlmModelCallEntity call = observationService.start(config, context);
         long started = System.nanoTime();
+        LlmEvalOutput output = observationService.capturesOutput(context) ? new LlmEvalOutput() : null;
         try {
-            LlmResponse response = delegate.generate(request);
+            LlmResponse response = output == null
+                    ? delegate.generate(request) : delegate.generate(request, output::append);
             LlmResponseMetadata metadata = withCallId(response == null ? null : response.metadata(), call.getId());
             observationService.succeed(call.getId(), metadata, elapsedMillis(started));
             return response == null
@@ -42,6 +44,10 @@ final class ObservedLlmProvider implements LlmProvider {
         } catch (RuntimeException exception) {
             observationService.fail(call.getId(), exception, elapsedMillis(started));
             throw exception;
+        } finally {
+            if (output != null) {
+                observationService.recordEvalOutput(call.getId(), output, config.runtimeConfig().apiKey());
+            }
         }
     }
 
@@ -49,14 +55,26 @@ final class ObservedLlmProvider implements LlmProvider {
     public LlmStreamCall stream(LlmRequest request, Consumer<LlmStreamEvent> consumer) {
         LlmModelCallEntity call = observationService.start(config, context);
         long started = System.nanoTime();
+        LlmEvalOutput output = observationService.capturesOutput(context) ? new LlmEvalOutput() : null;
+        Consumer<LlmStreamEvent> observer = output == null ? consumer : event -> {
+            if (event instanceof LlmStreamEvent.TextDelta delta) {
+                output.append(delta.text());
+            }
+            consumer.accept(event);
+        };
         try {
             return new ObservedLlmStreamCall(
-                    delegate.stream(request, consumer),
+                    delegate.stream(request, observer),
                     call.getId(),
                     started,
-                    observationService);
+                    observationService,
+                    output,
+                    output == null ? null : config.runtimeConfig().apiKey());
         } catch (RuntimeException exception) {
             observationService.fail(call.getId(), exception, elapsedMillis(started));
+            if (output != null) {
+                observationService.recordEvalOutput(call.getId(), output, config.runtimeConfig().apiKey());
+            }
             throw exception;
         }
     }
