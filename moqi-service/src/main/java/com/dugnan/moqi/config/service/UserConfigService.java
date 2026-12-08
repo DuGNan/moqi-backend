@@ -4,8 +4,9 @@ import com.dugnan.moqi.config.dto.UserConfigModels.ModelStatus;
 import com.dugnan.moqi.config.dto.UserConfigModels.UpdateUserConfigRequest;
 import com.dugnan.moqi.config.dto.UserConfigModels.UserConfigDetail;
 import com.dugnan.moqi.config.dto.UserConfigModels.UserConfigSaved;
-import com.dugnan.moqi.llm.LlmProviderRuntimeConfig;
 import com.dugnan.moqi.llm.LlmExecutionConfig;
+import com.dugnan.moqi.llm.LlmProviderRuntimeConfig;
+import com.dugnan.moqi.llm.ModelTaskRole;
 
 /**
  * @author dgn
@@ -47,6 +48,14 @@ public interface UserConfigService {
     ModelStatus testModelConnection(Integer baseVersion);
 
     /**
+     * 验证指定角色的连接并保存版本化结果。
+     * @param configKey 模型配置键
+     * @param baseVersion 当前版本
+     * @return 测试结果
+     */
+    ModelStatus testModelConnection(String configKey, Integer baseVersion);
+
+    /**
      * 获取已配置且已通过连接测试的供应商无关运行时配置。
      *
      * @return 运行时配置
@@ -59,4 +68,11 @@ public interface UserConfigService {
      * @return 模型执行配置
      */
     LlmExecutionConfig requireAvailableExecutionConfig();
+
+    /**
+     * 解析工作流角色的已验证配置；未启用单独路由时返回默认配置。
+     * @param role 工作流角色
+     * @return 实际执行配置
+     */
+    LlmExecutionConfig requireAvailableExecutionConfig(ModelTaskRole role);
 }

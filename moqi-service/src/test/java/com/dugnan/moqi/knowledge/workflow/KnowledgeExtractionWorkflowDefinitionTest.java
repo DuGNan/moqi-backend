@@ -22,6 +22,7 @@ import com.dugnan.moqi.llm.LlmProvider;
 import com.dugnan.moqi.llm.LlmProviderFactory;
 import com.dugnan.moqi.llm.LlmRequest;
 import com.dugnan.moqi.llm.LlmResponse;
+import com.dugnan.moqi.llm.ModelTaskRole;
 
 /**
  * 验证知识提取工作流只消费结构化 Provider 输出。
@@ -35,7 +36,7 @@ class KnowledgeExtractionWorkflowDefinitionTest {
         LlmProviderFactory providerFactory = mock(LlmProviderFactory.class);
         UserConfigService configService = mock(UserConfigService.class);
         LlmProvider provider = mock(LlmProvider.class);
-        when(configService.requireAvailableExecutionConfig()).thenReturn(mock(LlmExecutionConfig.class));
+        when(configService.requireAvailableExecutionConfig(ModelTaskRole.DISCUSSION_FAST)).thenReturn(mock(LlmExecutionConfig.class));
         when(providerFactory.createObserved(any(), any())).thenReturn(provider);
         when(service.sourceContent(9L)).thenReturn("夜雨停了。");
         when(service.sourceFingerprint(9L)).thenReturn("fingerprint");
@@ -75,7 +76,7 @@ class KnowledgeExtractionWorkflowDefinitionTest {
         LlmProviderFactory providerFactory = mock(LlmProviderFactory.class);
         UserConfigService configService = mock(UserConfigService.class);
         LlmProvider provider = mock(LlmProvider.class);
-        when(configService.requireAvailableExecutionConfig()).thenReturn(mock(LlmExecutionConfig.class));
+        when(configService.requireAvailableExecutionConfig(ModelTaskRole.DISCUSSION_FAST)).thenReturn(mock(LlmExecutionConfig.class));
         when(providerFactory.createObserved(any(), any())).thenReturn(provider);
         when(service.sourceContent(9L)).thenReturn("夜雨停了。");
         when(service.sourceFingerprint(9L)).thenReturn("fingerprint");
@@ -106,7 +107,7 @@ class KnowledgeExtractionWorkflowDefinitionTest {
         LlmProviderFactory providerFactory = mock(LlmProviderFactory.class);
         UserConfigService configService = mock(UserConfigService.class);
         LlmProvider provider = mock(LlmProvider.class);
-        when(configService.requireAvailableExecutionConfig()).thenReturn(mock(LlmExecutionConfig.class));
+        when(configService.requireAvailableExecutionConfig(ModelTaskRole.DISCUSSION_FAST)).thenReturn(mock(LlmExecutionConfig.class));
         when(providerFactory.createObserved(any(), any())).thenReturn(provider);
         when(service.sourceContent(9L)).thenReturn("夜雨停了。");
         when(service.sourceFingerprint(9L)).thenReturn("fingerprint");

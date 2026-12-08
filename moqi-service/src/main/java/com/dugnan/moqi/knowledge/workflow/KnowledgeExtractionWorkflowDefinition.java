@@ -26,6 +26,7 @@ import com.dugnan.moqi.llm.LlmRequest;
 import com.dugnan.moqi.llm.LlmResponse;
 import com.dugnan.moqi.llm.LlmResponseFormat;
 import com.dugnan.moqi.llm.LlmRole;
+import com.dugnan.moqi.llm.ModelTaskRole;
 
 /**
  * @author dgn
@@ -126,7 +127,7 @@ public class KnowledgeExtractionWorkflowDefinition implements AgentWorkflowDefin
 
     private ExtractionOutput extract(Long batchId, AgentStepExecutionContext context) {
         try {
-            LlmExecutionConfig config = userConfigService.requireAvailableExecutionConfig();
+            LlmExecutionConfig config = userConfigService.requireAvailableExecutionConfig(ModelTaskRole.DISCUSSION_FAST);
             LlmProvider provider = providerFactory.createObserved(
                     config,
                     LlmCallContext.builder(workflowType(), EXTRACT)

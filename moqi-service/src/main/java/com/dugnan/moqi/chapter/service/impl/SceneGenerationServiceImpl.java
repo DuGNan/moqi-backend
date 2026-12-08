@@ -50,6 +50,7 @@ import com.dugnan.moqi.common.api.ErrorCode;
 import com.dugnan.moqi.common.exception.BusinessException;
 import com.dugnan.moqi.config.service.UserConfigService;
 import com.dugnan.moqi.llm.LlmExecutionConfig;
+import com.dugnan.moqi.llm.ModelTaskRole;
 import com.dugnan.moqi.planning.PlanningModels.ChapterPlanView;
 import com.dugnan.moqi.planning.PlanningModels.ScenePlanView;
 import com.dugnan.moqi.planning.PublishedScenePlanQueryPort;
@@ -168,7 +169,7 @@ public class SceneGenerationServiceImpl implements SceneGenerationService {
         Map<String, Object> capacitySnapshot = capacityAssessmentService.resolveForGeneration(
                 chapterPlan, generationBrief, targetWordCount,
                 request.capacityAssessmentId(), request.capacityDecision());
-        LlmExecutionConfig executionConfig = userConfigService.requireAvailableExecutionConfig();
+        LlmExecutionConfig executionConfig = userConfigService.requireAvailableExecutionConfig(ModelTaskRole.PROSE_GENERATION);
         ChapterGenerationEntity baseGeneration = requireBaseGeneration(
                 request.baseGenerationId(), chapter, chapterPlan, request);
         AiTaskEntity task = createTask(chapter);

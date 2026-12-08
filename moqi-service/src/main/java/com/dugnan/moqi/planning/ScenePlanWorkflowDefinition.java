@@ -24,9 +24,9 @@ import com.dugnan.moqi.config.service.UserConfigService;
 import com.dugnan.moqi.context.StoryContextSnapshot;
 import com.dugnan.moqi.context.StoryContextSnapshotQueryPort;
 import com.dugnan.moqi.context.StoryContextSourceType;
-import com.dugnan.moqi.llm.LlmMessage;
 import com.dugnan.moqi.llm.LlmCallContext;
 import com.dugnan.moqi.llm.LlmExecutionConfig;
+import com.dugnan.moqi.llm.LlmMessage;
 import com.dugnan.moqi.llm.LlmOptions;
 import com.dugnan.moqi.llm.LlmProvider;
 import com.dugnan.moqi.llm.LlmProviderError;
@@ -36,6 +36,7 @@ import com.dugnan.moqi.llm.LlmRequest;
 import com.dugnan.moqi.llm.LlmResponse;
 import com.dugnan.moqi.llm.LlmResponseMetadata;
 import com.dugnan.moqi.llm.LlmResponseFormat;
+import com.dugnan.moqi.llm.ModelTaskRole;
 import com.dugnan.moqi.planning.PlanningModels.ScenePlanContent;
 import com.dugnan.moqi.planning.entity.ChapterPlanVersionEntity;
 import com.dugnan.moqi.planning.entity.ScenePlanVersionEntity;
@@ -145,7 +146,7 @@ public class ScenePlanWorkflowDefinition implements AgentWorkflowDefinition {
         LlmProvider provider;
         LlmResponse response;
         try {
-            executionConfig = userConfigService.requireAvailableExecutionConfig();
+            executionConfig = userConfigService.requireAvailableExecutionConfig(ModelTaskRole.PLANNING_REASONING);
             provider = providerFactory.createObserved(
                     executionConfig,
                     LlmCallContext.builder(WORKFLOW_TYPE, "generate_candidate")

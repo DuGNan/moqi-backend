@@ -25,6 +25,7 @@ import com.dugnan.moqi.llm.LlmRole;
 import com.dugnan.moqi.llm.LlmStreamEvent;
 import com.dugnan.moqi.llm.LlmStreamResult;
 import com.dugnan.moqi.llm.LlmStreamStatus;
+import com.dugnan.moqi.llm.ModelTaskRole;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.mybatis.spring.annotation.MapperScan;
@@ -65,7 +66,8 @@ public class NovelAgentChecker {
             if (!input.path("database").asText().equals(db)) {
                 throw new IllegalStateException("isolated database does not match mapping");
             }
-            LlmExecutionConfig config = ctx.getBean(UserConfigService.class).requireAvailableExecutionConfig();
+            LlmExecutionConfig config = ctx.getBean(UserConfigService.class)
+                    .requireAvailableExecutionConfig(ModelTaskRole.EVALUATION_REASONING);
             if (!input.path("provider").asText().equals(config.descriptor().provider())
                     || !input.path("model").asText().equals(config.descriptor().model())
                     || input.path("configVersion").asInt(-1) != config.descriptor().configVersion()) {
@@ -98,7 +100,8 @@ public class NovelAgentChecker {
         LlmRequest compiled = ChapterReplyGrounding.request(sources, draft, budget, false, true);
         LlmOptions options = compiled.options();
         LlmRequest request = new LlmRequest(compiled.messages(), new LlmOptions(options.maxOutputTokens(),
-                options.temperature(), options.stopSequences(), options.responseFormat(), true));
+                options.temperature(), options.stopSequences(), options.responseFormat(),
+                !Boolean.FALSE.equals(config.runtimeConfig().thinkingEnabled())));
         LlmProvider provider = ctx.getBean(LlmProviderFactory.class).createObserved(config,
                 LlmCallContext.builder("novel_agent_eval", "review_reply")
                         .logicalCallId(input.path("key").asText()).promptTemplateVersion("chapter-reply-grounding-v3")

@@ -114,28 +114,35 @@ public class LlmCallObservationService {
     @Transactional(propagation = Propagation.REQUIRES_NEW, rollbackFor = RuntimeException.class)
     public void succeed(Long callId, LlmResponseMetadata metadata, long elapsedMillis) {
         LlmModelCallEntity call = requireRunning(callId);
-        CostEstimate cost = estimate(call, metadata);
-        callMapper.update(null, baseUpdate(call)
+        callMapper.update(null, withUsage(call, metadata)
                 .set("call_status", "succeeded")
+                .set("finished_at", LocalDateTime.now())
+                .set("elapsed_millis", elapsedMillis)
+                .set("version", call.getVersion() + 1));
+    }
+
+    private UpdateWrapper<LlmModelCallEntity> withUsage(LlmModelCallEntity call, LlmResponseMetadata metadata) {
+        CostEstimate cost = estimate(call, metadata);
+        return baseUpdate(call)
+                .set("response_model", metadata == null ? null : truncate(metadata.model(), 128))
                 .set("finish_reason", metadata == null ? null : truncate(metadata.finishReason(), 64))
                 .set("provider_request_id", metadata == null ? null : truncate(metadata.providerRequestId(), 255))
                 .set("input_tokens", metadata == null ? null : metadata.inputTokens())
                 .set("output_tokens", metadata == null ? null : metadata.outputTokens())
+                .set("reasoning_tokens", metadata == null ? null : metadata.reasoningTokens())
                 .set("total_tokens", metadata == null ? null : metadata.totalTokens())
                 .set("price_version_id", cost.priceVersionId())
                 .set("estimated_cost", cost.estimatedCost())
                 .set("currency", cost.currency())
-                .set("cost_status", cost.status())
-                .set("finished_at", LocalDateTime.now())
-                .set("elapsed_millis", elapsedMillis)
-                .set("version", call.getVersion() + 1));
+                .set("cost_status", cost.status());
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW, rollbackFor = RuntimeException.class)
     public void fail(Long callId, Throwable exception, long elapsedMillis) {
         LlmModelCallEntity call = requireRunning(callId);
         String errorCode = errorCode(exception);
-        callMapper.update(null, baseUpdate(call)
+        LlmResponseMetadata metadata = exception instanceof LlmProviderException provider ? provider.metadata() : null;
+        callMapper.update(null, withUsage(call, metadata)
                 .set("call_status", status(errorCode))
                 .set("error_category", errorCategory(errorCode))
                 .set("error_code", errorCode)
@@ -157,7 +164,7 @@ public class LlmCallObservationService {
         }
         fail(callId, error == null
                 ? new LlmCallCanceledException()
-                : new LlmProviderException(error), elapsedMillis);
+                : new LlmProviderException(error, result == null ? null : result.metadata()), elapsedMillis);
     }
 
     private LlmModelCallEntity requireRunning(Long callId) {

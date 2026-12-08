@@ -13,7 +13,14 @@ public record LlmResponseMetadata(
         Integer outputTokens,
         Integer totalTokens,
         String providerRequestId,
-        Long modelCallId) {
+        Long modelCallId,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Integer reasoningTokens) {
+
+    public LlmResponseMetadata(String provider, String model, String finishReason, Integer inputTokens,
+            Integer outputTokens, Integer totalTokens, String providerRequestId, Long modelCallId) {
+        this(provider, model, finishReason, inputTokens, outputTokens, totalTokens, providerRequestId, modelCallId, null);
+    }
 
     /**
      * 保留 Provider 层不感知持久化调用 ID 的构造入口。

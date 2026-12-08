@@ -24,11 +24,13 @@ import com.dugnan.moqi.chapter.mapper.AiTaskMapper;
 import com.dugnan.moqi.chapter.mapper.ChapterBriefMapper;
 import com.dugnan.moqi.chapter.service.ChapterConsensusTaskService;
 import com.dugnan.moqi.config.service.UserConfigService;
+import com.dugnan.moqi.llm.LlmExecutionConfig;
 import com.dugnan.moqi.llm.LlmProvider;
 import com.dugnan.moqi.llm.LlmProviderFactory;
 import com.dugnan.moqi.llm.LlmResponse;
 import com.dugnan.moqi.llm.LlmProviderRuntimeConfig;
 import com.dugnan.moqi.llm.LlmProviderCapabilities;
+import com.dugnan.moqi.llm.ModelTaskRole;
 
 /**
  * @author dgn
@@ -63,14 +65,15 @@ class ChapterConsensusMaturityWorkflowDefinitionTest {
 
         assertThat(result.nextStepKey()).isNull();
         assertThat(result.outputSummary().get("reasonCodes")).isEqualTo(List.of("INSUFFICIENT_NEW_MESSAGES"));
-        verify(providerFactory, never()).create(any());
+        verify(providerFactory, never()).createObserved(any(), any());
     }
 
     @Test
     void keepsLowConfidenceResultOutOfEnqueueStep() throws Exception {
         when(messageMapper.selectList(any())).thenReturn(List.of(message(11L, "user"), message(12L, "assistant")));
-        when(userConfigService.requireAvailableModelConfig()).thenReturn(new LlmProviderRuntimeConfig("fake", "", "", "test"));
-        when(providerFactory.create(any())).thenReturn(provider);
+        when(userConfigService.requireAvailableExecutionConfig(ModelTaskRole.EVALUATION_REASONING)).thenReturn(
+                new LlmExecutionConfig(new LlmProviderRuntimeConfig("fake", "", "", "test"), null));
+        when(providerFactory.createObserved(any(), any())).thenReturn(provider);
         when(provider.generate(any())).thenReturn(response("""
                 {"schemaVersion":1,"ready":true,"confidence":0.5,"changedDecisionKeys":[],"evidenceMessageIds":[11],"reasonCodes":["LOW_CONFIDENCE"]}
                 """));
@@ -85,8 +88,9 @@ class ChapterConsensusMaturityWorkflowDefinitionTest {
     @Test
     void rejectsEvidenceOutsideCurrentConversation() {
         when(messageMapper.selectList(any())).thenReturn(List.of(message(11L, "user"), message(12L, "assistant")));
-        when(userConfigService.requireAvailableModelConfig()).thenReturn(new LlmProviderRuntimeConfig("fake", "", "", "test"));
-        when(providerFactory.create(any())).thenReturn(provider);
+        when(userConfigService.requireAvailableExecutionConfig(ModelTaskRole.EVALUATION_REASONING)).thenReturn(
+                new LlmExecutionConfig(new LlmProviderRuntimeConfig("fake", "", "", "test"), null));
+        when(providerFactory.createObserved(any(), any())).thenReturn(provider);
         when(provider.generate(any())).thenReturn(response("""
                 {"schemaVersion":1,"ready":true,"confidence":0.9,"changedDecisionKeys":[],"evidenceMessageIds":[999],"reasonCodes":[]}
                 """));
@@ -98,8 +102,9 @@ class ChapterConsensusMaturityWorkflowDefinitionTest {
     @Test
     void rejectsInvalidMaturityStructure() {
         when(messageMapper.selectList(any())).thenReturn(List.of(message(11L, "user"), message(12L, "assistant")));
-        when(userConfigService.requireAvailableModelConfig()).thenReturn(new LlmProviderRuntimeConfig("fake", "", "", "test"));
-        when(providerFactory.create(any())).thenReturn(provider);
+        when(userConfigService.requireAvailableExecutionConfig(ModelTaskRole.EVALUATION_REASONING)).thenReturn(
+                new LlmExecutionConfig(new LlmProviderRuntimeConfig("fake", "", "", "test"), null));
+        when(providerFactory.createObserved(any(), any())).thenReturn(provider);
         when(provider.generate(any())).thenReturn(response("{" + "\"ready\":true}"));
 
         assertThatThrownBy(() -> workflow.execute("evaluate", context()))

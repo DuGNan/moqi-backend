@@ -23,6 +23,7 @@ import com.dugnan.moqi.llm.LlmRequest;
 import com.dugnan.moqi.llm.LlmResponse;
 import com.dugnan.moqi.llm.LlmResponseFormat;
 import com.dugnan.moqi.llm.LlmRole;
+import com.dugnan.moqi.llm.ModelTaskRole;
 
 /**
  * @author dgn
@@ -129,7 +130,7 @@ public class BoundedChapterRevisionWorkflowDefinition implements AgentWorkflowDe
     }
 
     private LlmResponse revise(Long revisionId, AgentStepExecutionContext context) throws Exception {
-        LlmExecutionConfig config = userConfigService.requireAvailableExecutionConfig();
+        LlmExecutionConfig config = userConfigService.requireAvailableExecutionConfig(ModelTaskRole.PROSE_GENERATION);
         LlmProvider provider = providerFactory.createObserved(config,
                 LlmCallContext.builder(workflowType(), REVISE)
                         .agentRunId(context.runId()).agentStepId(context.stepId())

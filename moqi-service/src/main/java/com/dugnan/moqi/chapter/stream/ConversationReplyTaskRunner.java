@@ -50,8 +50,9 @@ import com.dugnan.moqi.context.StoryContextFocus.StoryContextFocusSource;
 import com.dugnan.moqi.context.StoryContextSnapshot;
 import com.dugnan.moqi.context.StoryContextTaskBindingException;
 import com.dugnan.moqi.context.StoryContextTaskBindingService;
-import com.dugnan.moqi.llm.LlmProvider;
 import com.dugnan.moqi.llm.LlmCallContext;
+import com.dugnan.moqi.llm.LlmExecutionConfig;
+import com.dugnan.moqi.llm.LlmProvider;
 import com.dugnan.moqi.llm.LlmProviderException;
 import com.dugnan.moqi.llm.LlmProviderFactory;
 import com.dugnan.moqi.llm.LlmMessage;
@@ -64,7 +65,7 @@ import com.dugnan.moqi.llm.LlmStreamCallRegistry;
 import com.dugnan.moqi.llm.LlmStreamEvent;
 import com.dugnan.moqi.llm.LlmStreamResult;
 import com.dugnan.moqi.llm.LlmStreamStatus;
-import com.dugnan.moqi.llm.LlmExecutionConfig;
+import com.dugnan.moqi.llm.ModelTaskRole;
 
 /**
  * @author dgn
@@ -291,7 +292,8 @@ public class ConversationReplyTaskRunner {
         ChapterConversationMessageEntity input = requireInputMessage(task);
         state.input = input;
         ConversationReplyTaskInputV1 taskInput = readTaskInput(task, input);
-        LlmExecutionConfig executionConfig = userConfigService.requireAvailableExecutionConfig();
+        LlmExecutionConfig executionConfig = userConfigService.requireAvailableExecutionConfig(taskInput.replyDepth() == ReplyDepth.DEEP
+                ? ModelTaskRole.DISCUSSION_DEEP : ModelTaskRole.DISCUSSION_FAST);
         LlmProvider provider = providerFactory.create(executionConfig.runtimeConfig());
         StringBuilder response = state.response;
         StoryContextSnapshot contextSnapshot = buildContext(task, input, provider, taskInput);
@@ -330,8 +332,10 @@ public class ConversationReplyTaskRunner {
         ensureRunning(task);
         if (reviewRequired) {
             ensureCompleteReviewText(streamResult);
-            String reviewed = reviewReply(task, state, taskInput, contextSnapshot, executionConfig,
-                    provider.capabilities().maxContextTokens(), provider.capabilities().maxOutputTokens(),
+            LlmExecutionConfig reviewConfig = userConfigService.requireAvailableExecutionConfig(ModelTaskRole.EVALUATION_REASONING);
+            var reviewCapabilities = providerFactory.create(reviewConfig.runtimeConfig()).capabilities();
+            String reviewed = reviewReply(task, state, taskInput, contextSnapshot, reviewConfig,
+                    reviewCapabilities.maxContextTokens(), reviewCapabilities.maxOutputTokens(),
                     streamResult.metadata() == null ? null : streamResult.metadata().modelCallId());
             response.setLength(0);
             response.append(reviewed);
@@ -413,7 +417,8 @@ public class ConversationReplyTaskRunner {
         if (THINKING_PROVIDER.equals(executionConfig.runtimeConfig().provider())) {
             LlmOptions options = request.options();
             request = new LlmRequest(request.messages(), new LlmOptions(options.maxOutputTokens(),
-                    options.temperature(), options.stopSequences(), options.responseFormat(), true));
+                    options.temperature(), options.stopSequences(), options.responseFormat(),
+                    !Boolean.FALSE.equals(executionConfig.runtimeConfig().thinkingEnabled())));
         }
         ConservativeTokenEstimator estimator = new ConservativeTokenEstimator();
         int inputTokens = request.messages().stream().mapToInt(message -> estimator.estimate(message.content()) + 8).sum();

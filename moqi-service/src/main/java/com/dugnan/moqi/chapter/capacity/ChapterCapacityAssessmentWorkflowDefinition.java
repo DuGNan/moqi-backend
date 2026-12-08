@@ -25,6 +25,7 @@ import com.dugnan.moqi.llm.LlmRequest;
 import com.dugnan.moqi.llm.LlmResponse;
 import com.dugnan.moqi.llm.LlmResponseFormat;
 import com.dugnan.moqi.llm.LlmRole;
+import com.dugnan.moqi.llm.ModelTaskRole;
 
 /**
  * @author dgn
@@ -106,7 +107,7 @@ public class ChapterCapacityAssessmentWorkflowDefinition implements AgentWorkflo
 
     private SemanticResult assess(Long assessmentId, AgentStepExecutionContext context) {
         try {
-            LlmExecutionConfig config = userConfigService.requireAvailableExecutionConfig();
+            LlmExecutionConfig config = userConfigService.requireAvailableExecutionConfig(ModelTaskRole.PLANNING_REASONING);
             LlmProvider provider = providerFactory.createObserved(config,
                     LlmCallContext.builder(workflowType(), ChapterCapacityAssessmentServiceImpl.SEMANTIC_STEP)
                             .workId(number(context.input().get("workId")))

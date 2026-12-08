@@ -24,6 +24,7 @@ import com.dugnan.moqi.llm.LlmRequest;
 import com.dugnan.moqi.llm.LlmResponse;
 import com.dugnan.moqi.llm.LlmResponseFormat;
 import com.dugnan.moqi.llm.LlmRole;
+import com.dugnan.moqi.llm.ModelTaskRole;
 
 /**
  * @author dgn
@@ -80,7 +81,7 @@ public class ChapterTitleCandidateWorkflowDefinition implements AgentWorkflowDef
         if (!service.markRunning(batchId, context.attempt())) {
             throw new CancellationException("章节取名批次已取消");
         }
-        LlmExecutionConfig config = userConfigService.requireAvailableExecutionConfig();
+        LlmExecutionConfig config = userConfigService.requireAvailableExecutionConfig(ModelTaskRole.DISCUSSION_FAST);
         String logicalCallId = "agent-step:" + context.stepId() + ":chapter-title-candidates";
         LlmProvider provider = providerFactory.createObserved(config,
                 LlmCallContext.builder(workflowType(), stepKey)

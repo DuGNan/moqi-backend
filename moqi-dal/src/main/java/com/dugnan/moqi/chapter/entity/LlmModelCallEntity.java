@@ -38,6 +38,7 @@ public class LlmModelCallEntity extends BaseEntity {
     private Long agentStepId;
     private String provider;
     private String model;
+    private String responseModel;
     private Integer configVersion;
     private Integer credentialVersion;
     private String promptTemplateVersion;
@@ -48,6 +49,7 @@ public class LlmModelCallEntity extends BaseEntity {
     private Integer inputTokens;
     private Integer outputTokens;
     private Integer totalTokens;
+    private Integer reasoningTokens;
     private Long priceVersionId;
     private BigDecimal estimatedCost;
     private String currency;

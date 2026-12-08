@@ -30,9 +30,9 @@ import com.dugnan.moqi.context.StoryContextProfile;
 import com.dugnan.moqi.context.StoryContextSnapshot;
 import com.dugnan.moqi.context.StoryContextSourceType;
 import com.dugnan.moqi.context.StoryContextTaskBindingService;
-import com.dugnan.moqi.llm.LlmProvider;
 import com.dugnan.moqi.llm.LlmCallContext;
 import com.dugnan.moqi.llm.LlmExecutionConfig;
+import com.dugnan.moqi.llm.LlmProvider;
 import com.dugnan.moqi.llm.LlmExecutionConfigDescriptor;
 import com.dugnan.moqi.llm.LlmProviderError;
 import com.dugnan.moqi.llm.LlmProviderFactory;
@@ -47,6 +47,7 @@ import com.dugnan.moqi.llm.LlmStreamCallRegistry;
 import com.dugnan.moqi.llm.LlmStreamEvent;
 import com.dugnan.moqi.llm.LlmStreamResult;
 import com.dugnan.moqi.llm.LlmStreamStatus;
+import com.dugnan.moqi.llm.ModelTaskRole;
 
 /**
  * @author dgn
@@ -72,7 +73,7 @@ class ConversationReplyTaskRunnerTest {
     private StoryContextTaskBindingService contextBindingService;
     @BeforeEach
     void setUpObservedProvider() {
-        lenient().when(userConfigService.requireAvailableExecutionConfig())
+        lenient().when(userConfigService.requireAvailableExecutionConfig(org.mockito.ArgumentMatchers.any(ModelTaskRole.class)))
                 .thenReturn(executionConfig("deepseek-v4-flash"));
         lenient().when(providerFactory.createObserved(any(), any())).thenReturn(provider);
         lenient().when(messageMapper.selectById(11L)).thenReturn(userMessage());
@@ -715,7 +716,7 @@ class ConversationReplyTaskRunnerTest {
         lenient().when(messageMapper.selectList(any())).thenReturn(List.of(userMessage()));
         lenient().when(userConfigService.requireAvailableModelConfig()).thenReturn(
                 new LlmProviderRuntimeConfig("deepseek", "https://api.deepseek.com", "test-key", "small-context"));
-        when(userConfigService.requireAvailableExecutionConfig()).thenReturn(executionConfig("small-context"));
+        when(userConfigService.requireAvailableExecutionConfig(org.mockito.ArgumentMatchers.any(ModelTaskRole.class))).thenReturn(executionConfig("small-context"));
         when(providerFactory.create(any())).thenReturn(provider);
         when(provider.capabilities()).thenReturn(new LlmProviderCapabilities(true, true, false, 4096, 8192));
         when(contextBindingService.buildAndAttach(any(StoryContextBuildCommand.class), any(AiTaskEntity.class)))

@@ -277,6 +277,7 @@ def checker_probe(suite, probe, record, save, key, mapping, model, output, timeo
         sources.append({"role":role, "text":source["text"]})
     request_file = output / (record["probe"] + ".checker-input.json")
     result_file = output / (record["probe"] + ".checker-output.json")
+    model = mapping.get("configuration", {}).get("checkerModel", model)
     request = {"candidate":probe["candidate"], "sources":sources, "key":key,
                "database":mapping["database"], "model":model["activeModel"], "provider":model["provider"],
                "configVersion":model["configVersion"], "outputTokens":mapping.get("checkerOutputTokens",8192)}

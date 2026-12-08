@@ -40,6 +40,7 @@ import com.dugnan.moqi.llm.LlmStreamCall;
 import com.dugnan.moqi.llm.LlmStreamEvent;
 import com.dugnan.moqi.llm.LlmStreamResult;
 import com.dugnan.moqi.llm.LlmStreamStatus;
+import com.dugnan.moqi.llm.ModelTaskRole;
 
 /**
  * @author dgn
@@ -211,7 +212,7 @@ public class ChapterGenerationModelInvoker {
         } catch (JsonProcessingException exception) {
             throw new BusinessException(ErrorCode.AGENT_CHECKPOINT_INVALID, "已持久化生成数据无法读取", exception);
         }
-        LlmExecutionConfig current = userConfigService.requireAvailableExecutionConfig();
+        LlmExecutionConfig current = userConfigService.requireAvailableExecutionConfig(ModelTaskRole.PROSE_GENERATION);
         if (!expected.equals(current.descriptor())) {
             throw new BusinessException(ErrorCode.GENERATION_CONFIG_STALE, "模型配置或凭据已变化，请创建新的生成批次");
         }

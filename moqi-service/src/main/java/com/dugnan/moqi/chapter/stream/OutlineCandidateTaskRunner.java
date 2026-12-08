@@ -27,15 +27,16 @@ import com.dugnan.moqi.context.StoryContextProfile;
 import com.dugnan.moqi.context.StoryContextSnapshot;
 import com.dugnan.moqi.context.StoryContextTaskBindingException;
 import com.dugnan.moqi.context.StoryContextTaskBindingService;
-import com.dugnan.moqi.llm.LlmOptions;
 import com.dugnan.moqi.llm.LlmCallContext;
 import com.dugnan.moqi.llm.LlmExecutionConfig;
+import com.dugnan.moqi.llm.LlmOptions;
 import com.dugnan.moqi.llm.LlmProvider;
 import com.dugnan.moqi.llm.LlmProviderException;
 import com.dugnan.moqi.llm.LlmProviderFactory;
 import com.dugnan.moqi.llm.LlmRequest;
 import com.dugnan.moqi.llm.LlmResponse;
 import com.dugnan.moqi.llm.LlmResponseFormat;
+import com.dugnan.moqi.llm.ModelTaskRole;
 
 /**
  * @author dgn
@@ -125,7 +126,7 @@ public class OutlineCandidateTaskRunner {
             OutlineCandidateTaskInput input = taskInput(task);
             ChapterConversationEntity conversation = requireConversation(task, input.conversationId());
             ChapterBriefEntity brief = requireBrief(task.getChapterId(), input.confirmedBriefId());
-            LlmExecutionConfig executionConfig = userConfigService.requireAvailableExecutionConfig();
+            LlmExecutionConfig executionConfig = userConfigService.requireAvailableExecutionConfig(ModelTaskRole.PLANNING_REASONING);
             LlmProvider provider = providerFactory.create(executionConfig.runtimeConfig());
             StoryContextSnapshot snapshot = buildContext(task, conversation, candidate, brief, input, provider);
             provider = providerFactory.createObserved(

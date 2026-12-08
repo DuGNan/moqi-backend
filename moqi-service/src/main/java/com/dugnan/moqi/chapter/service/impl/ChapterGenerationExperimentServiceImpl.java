@@ -40,6 +40,7 @@ import com.dugnan.moqi.llm.LlmRequest;
 import com.dugnan.moqi.llm.LlmResponse;
 import com.dugnan.moqi.llm.LlmResponseFormat;
 import com.dugnan.moqi.llm.LlmRole;
+import com.dugnan.moqi.llm.ModelTaskRole;
 import com.dugnan.moqi.planning.PlanningModels.ChapterPlanView;
 import com.dugnan.moqi.planning.PlanningModels.ScenePlanView;
 import com.dugnan.moqi.planning.PublishedScenePlanQueryPort;
@@ -113,7 +114,7 @@ public class ChapterGenerationExperimentServiceImpl implements ChapterGeneration
         ChapterEntity chapter = requireChapter(chapterId);
         ChapterPlanView chapterPlan = scenePlanQueryPort.loadCurrent(chapterId);
         List<ScenePlanView> scenes = orderedScenes(chapterPlan);
-        LlmExecutionConfig executionConfig = userConfigService.requireAvailableExecutionConfig();
+        LlmExecutionConfig executionConfig = userConfigService.requireAvailableExecutionConfig(ModelTaskRole.PROSE_GENERATION);
         int targetWordCount = resolveTargetWordCount(request.targetWordCount());
         String sceneRouteJson = json(scenes);
         String sceneRouteText = promptRenderer.renderRoute(scenes);

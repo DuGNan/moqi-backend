@@ -23,6 +23,7 @@ import com.dugnan.moqi.chapter.mapper.ChapterConversationMessageMapper;
 import com.dugnan.moqi.chapter.mapper.ChapterBriefMapper;
 import com.dugnan.moqi.chapter.service.ChapterConsensusTaskService;
 import com.dugnan.moqi.config.service.UserConfigService;
+import com.dugnan.moqi.llm.LlmCallContext;
 import com.dugnan.moqi.llm.LlmMessage;
 import com.dugnan.moqi.llm.LlmOptions;
 import com.dugnan.moqi.llm.LlmProvider;
@@ -31,6 +32,7 @@ import com.dugnan.moqi.llm.LlmRequest;
 import com.dugnan.moqi.llm.LlmResponse;
 import com.dugnan.moqi.llm.LlmResponseFormat;
 import com.dugnan.moqi.llm.LlmRole;
+import com.dugnan.moqi.llm.ModelTaskRole;
 
 /**
  * @author dgn
@@ -108,7 +110,11 @@ public class ChapterConsensusMaturityWorkflowDefinition implements AgentWorkflow
         }
         if (EVALUATE.equals(stepKey)) {
             List<ChapterConversationMessageEntity> messages = messages(context);
-            LlmProvider provider = providerFactory.create(userConfigService.requireAvailableModelConfig());
+            var config = userConfigService.requireAvailableExecutionConfig(ModelTaskRole.EVALUATION_REASONING);
+            LlmProvider provider = providerFactory.createObserved(config, LlmCallContext.builder(workflowType(), EVALUATE)
+                    .agentRunId(context.runId()).agentStepId(context.stepId())
+                    .logicalCallId("agent-step:" + context.stepId() + ":maturity")
+                    .promptTemplateVersion("chapter-consensus-maturity-v1").build());
             if (!provider.capabilities().structuredOutput()) {
                 throw new IllegalStateException("当前 Provider 不支持结构化成熟度判断");
             }

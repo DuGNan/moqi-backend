@@ -37,6 +37,7 @@ import com.dugnan.moqi.llm.LlmProvider;
 import com.dugnan.moqi.llm.LlmProviderError;
 import com.dugnan.moqi.llm.LlmProviderException;
 import com.dugnan.moqi.llm.LlmProviderFactory;
+import com.dugnan.moqi.llm.ModelTaskRole;
 
 /**
  * @author dgn
@@ -742,6 +743,40 @@ class UserConfigServiceImplTest {
         assertThat(request.toString())
                 .contains("apiKey=****", "configValue=****")
                 .doesNotContain(TEST_API_KEY, "private-value");
+    }
+
+    @Test
+    void resolvesRoleAndFallsBackOnlyWhenUnconfigured() {
+        configureStoredCredential();
+        UserConfigEntity active = deepSeekConfig(7);
+        active.setConfigValue(active.getConfigValue().replace("not_tested", "success"));
+        when(configMapper.selectList(any())).thenReturn(List.of(), List.of(active));
+        var fallback = service.requireAvailableExecutionConfig(ModelTaskRole.PLANNING_REASONING);
+        assertThat(fallback.descriptor().configKey()).isNull();
+        assertThat(fallback.runtimeConfig().thinkingEnabled()).isNull();
+
+        UserConfigEntity role = deepSeekConfig(3);
+        role.setConfigValue(active.getConfigValue().replace("flash", "pro")
+                .replace("{", "{\"thinkingEnabled\":true,"));
+        when(configMapper.selectList(any())).thenReturn(List.of(role));
+        var selected = service.requireAvailableExecutionConfig(ModelTaskRole.PLANNING_REASONING);
+        assertThat(selected.runtimeConfig().model()).isEqualTo("deepseek-v4-pro");
+        assertThat(selected.runtimeConfig().thinkingEnabled()).isTrue();
+        assertThat(selected.descriptor().configKey()).isEqualTo("model.role.planning_reasoning");
+        role.setConfigValue(role.getConfigValue().replace("success", "not_tested"));
+        assertThatThrownBy(() -> service.requireAvailableExecutionConfig(ModelTaskRole.PLANNING_REASONING))
+                .isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    void rejectsUntrustedRoleEndpointAndThinkingForProse() {
+        var value = objectMapper.createObjectNode().put("baseUrl", "https://example.invalid");
+        assertThatThrownBy(() -> service.updateConfig("model.role.discussion_fast",
+                new UpdateUserConfigRequest(0, value, null, null))).isInstanceOf(BusinessException.class);
+        value.remove("baseUrl");
+        value.put("thinkingEnabled", true);
+        assertThatThrownBy(() -> service.updateConfig("model.role.prose_generation",
+                new UpdateUserConfigRequest(0, value, null, null))).isInstanceOf(BusinessException.class);
     }
 
     private void configureStoredCredential() {

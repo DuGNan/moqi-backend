@@ -105,6 +105,6 @@ final class ObservedLlmStreamCall implements LlmStreamCall {
                 metadata.outputTokens(),
                 metadata.totalTokens(),
                 metadata.providerRequestId(),
-                callId);
+                callId, metadata.reasoningTokens());
     }
 }

@@ -155,11 +155,12 @@ class DeepSeekLlmProviderTest {
             authorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
             requestBody.set(OBJECT_MAPPER.readTree(exchange.getRequestBody()));
             eventStream(exchange,
-                    "data: {\"id\":\"stream-test\",\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\n\n"
+                    "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"私有分析\"}}]}\n\n"
+                            + "data: {\"id\":\"stream-test\",\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\n\n"
                             + "data: {\"id\":\"stream-test\",\"choices\":[{\"delta\":{\"content\":\"，墨契\"}}]}\n\n"
                             + "data: {\"id\":\"stream-test\",\"model\":\"deepseek-v4-flash\","
                             + "\"choices\":[{\"delta\":{\"content\":\"\"},\"finish_reason\":\"stop\"}],"
-                            + "\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":3,\"total_tokens\":10}}\n\n"
+                            + "\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":3,\"total_tokens\":10,\"completion_tokens_details\":{\"reasoning_tokens\":2}}}\n\n"
                             + "data: [DONE]\n\n");
         });
         List<LlmStreamEvent> events = new ArrayList<>();
@@ -183,6 +184,7 @@ class DeepSeekLlmProviderTest {
         assertThat(events).anyMatch(LlmStreamEvent.Metadata.class::isInstance);
         assertThat(events).anyMatch(LlmStreamEvent.Completed.class::isInstance);
         assertThat(result.metadata().totalTokens()).isEqualTo(10);
+        assertThat(result.metadata().reasoningTokens()).isEqualTo(2);
     }
 
     /**
@@ -325,9 +327,37 @@ class DeepSeekLlmProviderTest {
                         LlmResponseFormat.TEXT));
     }
 
+    @Test
+    void validatesEmbeddingEndpointWithVectorProbe() throws Exception {
+        start("/embeddings", exchange -> json(exchange, 200, "{\"data\":[{\"embedding\":[0.25,0.75]}]}"));
+        var config = new LlmProviderRuntimeConfig("deepseek", baseUrl(), TEST_API_KEY, "embedding-test", false, true, null);
+        new DeepSeekLlmProvider(config).testConnection();
+    }
+
+    @Test
+    void forwardsOnlyConfiguredEffortAndCapturesUsageWhenNoAnswerFits() throws Exception {
+        AtomicReference<JsonNode> sent = new AtomicReference<>();
+        start(exchange -> {
+            sent.set(OBJECT_MAPPER.readTree(exchange.getRequestBody()));
+            var response = OBJECT_MAPPER.readTree(completion(null, "不返回给作者的推理"));
+            ((com.fasterxml.jackson.databind.node.ObjectNode) response.path("usage"))
+                    .putObject("completion_tokens_details").put("reasoning_tokens", 3);
+            json(exchange, 200, response.toString());
+        });
+        var config = new LlmProviderRuntimeConfig("deepseek", baseUrl(), TEST_API_KEY, MODEL, true, false, "low");
+        assertThatThrownBy(() -> new DeepSeekLlmProvider(config).generate(request(128)))
+                .isInstanceOfSatisfying(LlmProviderException.class,
+                        error -> assertThat(error.metadata().reasoningTokens()).isEqualTo(3));
+        assertThat(sent.get().path("reasoning_effort").asText()).isEqualTo("low");
+    }
+
     private void start(ThrowingHandler handler) throws IOException {
+        start("/chat/completions", handler);
+    }
+
+    private void start(String endpoint, ThrowingHandler handler) throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/chat/completions", exchange -> {
+        server.createContext(endpoint, exchange -> {
             try {
                 handler.handle(exchange);
             } catch (Exception exception) {

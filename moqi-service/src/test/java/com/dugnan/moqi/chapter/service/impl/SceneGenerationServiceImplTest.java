@@ -41,6 +41,7 @@ import com.dugnan.moqi.config.service.UserConfigService;
 import com.dugnan.moqi.llm.LlmExecutionConfig;
 import com.dugnan.moqi.llm.LlmExecutionConfigDescriptor;
 import com.dugnan.moqi.llm.LlmProviderRuntimeConfig;
+import com.dugnan.moqi.llm.ModelTaskRole;
 import com.dugnan.moqi.planning.PlanningModels.ChapterPlanContent;
 import com.dugnan.moqi.planning.PlanningModels.ChapterPlanView;
 import com.dugnan.moqi.planning.PlanningModels.ScenePlanContent;
@@ -162,7 +163,7 @@ class SceneGenerationServiceImplTest {
         when(chapterMapper.selectById(12L)).thenReturn(chapter);
         when(generationMapper.selectOne(any())).thenReturn(null);
         when(scenePlanQueryPort.loadCurrent(12L)).thenReturn(plan);
-        when(userConfigService.requireAvailableExecutionConfig()).thenReturn(executionConfig());
+        when(userConfigService.requireAvailableExecutionConfig(ModelTaskRole.PROSE_GENERATION)).thenReturn(executionConfig());
         when(taskMapper.insert(any(AiTaskEntity.class))).thenAnswer(invocation -> {
             invocation.getArgument(0, AiTaskEntity.class).setId(41L);
             return 1;
@@ -217,7 +218,7 @@ class SceneGenerationServiceImplTest {
         when(chapterMapper.selectById(12L)).thenReturn(chapter);
         when(generationMapper.selectOne(any())).thenReturn(null);
         when(scenePlanQueryPort.loadCurrent(12L)).thenReturn(plan());
-        when(userConfigService.requireAvailableExecutionConfig()).thenReturn(executionConfig());
+        when(userConfigService.requireAvailableExecutionConfig(ModelTaskRole.PROSE_GENERATION)).thenReturn(executionConfig());
         assertThatThrownBy(() -> service.create(12L, new CreateSceneGenerationRequest(
                 null, "rewrite_selected", null, List.of("scene-1"), null, "rewrite-1",
                 "about_3000", null, null)))

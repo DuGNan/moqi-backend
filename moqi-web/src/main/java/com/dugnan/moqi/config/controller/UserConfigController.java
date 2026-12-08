@@ -1,13 +1,17 @@
 package com.dugnan.moqi.config.controller;
 
+import com.dugnan.moqi.config.dto.UserConfigModels.ModelStatus;
+
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.dugnan.moqi.common.api.ApiResponse;
+import com.dugnan.moqi.config.dto.UserConfigModels.TestModelConnectionRequest;
 import com.dugnan.moqi.config.dto.UserConfigModels.UpdateUserConfigRequest;
 import com.dugnan.moqi.config.dto.UserConfigModels.UserConfigDetail;
 import com.dugnan.moqi.config.dto.UserConfigModels.UserConfigSaved;
@@ -56,5 +60,11 @@ public class UserConfigController {
             @PathVariable String configKey,
             @RequestBody UpdateUserConfigRequest request) {
         return ApiResponse.success(userConfigService.updateConfig(configKey, request));
+    }
+
+    @PostMapping("/{configKey}/test")
+    public ApiResponse<ModelStatus> testModel(@PathVariable String configKey,
+            @RequestBody TestModelConnectionRequest request) {
+        return ApiResponse.success(userConfigService.testModelConnection(configKey, request.baseVersion()));
     }
 }
