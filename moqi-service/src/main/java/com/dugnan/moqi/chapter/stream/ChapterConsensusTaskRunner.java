@@ -36,10 +36,10 @@ import com.dugnan.moqi.context.StoryContextSnapshot;
 import com.dugnan.moqi.context.StoryContextSourceType;
 import com.dugnan.moqi.context.StoryContextTaskBindingException;
 import com.dugnan.moqi.context.StoryContextTaskBindingService;
-import com.dugnan.moqi.llm.LlmMessage;
-import com.dugnan.moqi.llm.LlmOptions;
 import com.dugnan.moqi.llm.LlmCallContext;
 import com.dugnan.moqi.llm.LlmExecutionConfig;
+import com.dugnan.moqi.llm.LlmMessage;
+import com.dugnan.moqi.llm.LlmOptions;
 import com.dugnan.moqi.llm.LlmProvider;
 import com.dugnan.moqi.llm.LlmProviderError;
 import com.dugnan.moqi.llm.LlmProviderException;
@@ -48,6 +48,7 @@ import com.dugnan.moqi.llm.LlmRequest;
 import com.dugnan.moqi.llm.LlmResponse;
 import com.dugnan.moqi.llm.LlmResponseFormat;
 import com.dugnan.moqi.llm.LlmRole;
+import com.dugnan.moqi.llm.ModelTaskRole;
 
 /**
  * @author dgn
@@ -188,7 +189,7 @@ public class ChapterConsensusTaskRunner {
                             task.getChapterId(),
                             conversation.getId(),
                             input.currentMessageId());
-            LlmExecutionConfig executionConfig = userConfigService.requireAvailableExecutionConfig();
+            LlmExecutionConfig executionConfig = userConfigService.requireAvailableExecutionConfig(ModelTaskRole.DISCUSSION_FAST);
             LlmProvider provider = providerFactory.create(executionConfig.runtimeConfig());
             String baseBriefContent = baseBriefContent(task.getChapterId(), input.baseBriefId());
             StoryContextSnapshot snapshot =

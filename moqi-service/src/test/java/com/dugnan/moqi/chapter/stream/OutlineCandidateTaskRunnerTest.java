@@ -31,15 +31,16 @@ import com.dugnan.moqi.context.StoryContextProfile;
 import com.dugnan.moqi.context.StoryContextSnapshot;
 import com.dugnan.moqi.context.StoryContextSourceType;
 import com.dugnan.moqi.context.StoryContextTaskBindingService;
+import com.dugnan.moqi.llm.LlmExecutionConfig;
 import com.dugnan.moqi.llm.LlmProvider;
 import com.dugnan.moqi.llm.LlmProviderCapabilities;
 import com.dugnan.moqi.llm.LlmProviderFactory;
-import com.dugnan.moqi.llm.LlmExecutionConfig;
 import com.dugnan.moqi.llm.LlmExecutionConfigDescriptor;
 import com.dugnan.moqi.llm.LlmProviderRuntimeConfig;
 import com.dugnan.moqi.llm.LlmRequest;
 import com.dugnan.moqi.llm.LlmResponse;
 import com.dugnan.moqi.llm.LlmResponseFormat;
+import com.dugnan.moqi.llm.ModelTaskRole;
 
 /**
  * @author dgn
@@ -85,7 +86,7 @@ class OutlineCandidateTaskRunnerTest {
         when(persistenceService.claim(task, candidate)).thenReturn(true);
         when(conversationMapper.selectById(3L)).thenReturn(conversation());
         when(briefMapper.findByIdAndChapterId(4L, 2L)).thenReturn(brief());
-        when(userConfigService.requireAvailableExecutionConfig()).thenReturn(executionConfig());
+        when(userConfigService.requireAvailableExecutionConfig(ModelTaskRole.PLANNING_REASONING)).thenReturn(executionConfig());
         when(providerFactory.create(any())).thenReturn(provider);
         when(providerFactory.createObserved(any(), any())).thenReturn(provider);
         when(provider.capabilities()).thenReturn(new LlmProviderCapabilities(true, true, false, 16384, 4096));

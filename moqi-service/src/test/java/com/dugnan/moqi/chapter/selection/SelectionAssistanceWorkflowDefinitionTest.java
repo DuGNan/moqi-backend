@@ -25,6 +25,7 @@ import com.dugnan.moqi.llm.LlmProviderFactory;
 import com.dugnan.moqi.llm.LlmRequest;
 import com.dugnan.moqi.llm.LlmResponse;
 import com.dugnan.moqi.llm.LlmRole;
+import com.dugnan.moqi.llm.ModelTaskRole;
 import com.dugnan.moqi.context.StoryContextItem;
 import com.dugnan.moqi.context.StoryContextProfile;
 import com.dugnan.moqi.context.StoryContextSnapshot;
@@ -44,7 +45,7 @@ class SelectionAssistanceWorkflowDefinitionTest {
         var config = mock(UserConfigService.class);
         var provider = mock(LlmProvider.class);
         var executor = mock(ProseExecutionService.class);
-        when(config.requireAvailableExecutionConfig()).thenReturn(mock(LlmExecutionConfig.class));
+        when(config.requireAvailableExecutionConfig(ModelTaskRole.DISCUSSION_FAST)).thenReturn(mock(LlmExecutionConfig.class));
         when(factory.createObserved(any(), any())).thenReturn(provider);
         when(service.operation(9L)).thenReturn("auto");
         when(service.isTwoStageConversation(9L)).thenReturn(true);
@@ -75,7 +76,7 @@ class SelectionAssistanceWorkflowDefinitionTest {
         var config = mock(UserConfigService.class);
         var provider = mock(LlmProvider.class);
         var stream = mock(ProseConversationStream.class);
-        when(config.requireAvailableExecutionConfig()).thenReturn(mock(LlmExecutionConfig.class));
+        when(config.requireAvailableExecutionConfig(ModelTaskRole.DISCUSSION_FAST)).thenReturn(mock(LlmExecutionConfig.class));
         when(factory.createObserved(any(), any())).thenReturn(provider);
         when(service.operation(9L)).thenReturn("auto");
         when(service.modelHistory(9L)).thenReturn(List.of(
@@ -127,7 +128,7 @@ class SelectionAssistanceWorkflowDefinitionTest {
         LlmProviderFactory providerFactory = mock(LlmProviderFactory.class);
         UserConfigService configService = mock(UserConfigService.class);
         LlmProvider provider = mock(LlmProvider.class);
-        when(configService.requireAvailableExecutionConfig()).thenReturn(mock(LlmExecutionConfig.class));
+        when(configService.requireAvailableExecutionConfig(ModelTaskRole.DISCUSSION_FAST)).thenReturn(mock(LlmExecutionConfig.class));
         when(providerFactory.createObserved(any(), any())).thenReturn(provider);
         when(service.operation(9L)).thenReturn("rewrite");
         when(service.sourceFingerprint(9L)).thenReturn("f".repeat(64));
@@ -150,7 +151,7 @@ class SelectionAssistanceWorkflowDefinitionTest {
         LlmProviderFactory providerFactory = mock(LlmProviderFactory.class);
         UserConfigService configService = mock(UserConfigService.class);
         LlmProvider provider = mock(LlmProvider.class);
-        when(configService.requireAvailableExecutionConfig()).thenReturn(mock(LlmExecutionConfig.class));
+        when(configService.requireAvailableExecutionConfig(ModelTaskRole.DISCUSSION_FAST)).thenReturn(mock(LlmExecutionConfig.class));
         when(providerFactory.createObserved(any(), any())).thenReturn(provider);
         when(service.operation(9L)).thenReturn("discuss");
         when(service.sourceFingerprint(9L)).thenReturn("f".repeat(64));
@@ -173,7 +174,7 @@ class SelectionAssistanceWorkflowDefinitionTest {
         LlmProviderFactory providerFactory = mock(LlmProviderFactory.class);
         UserConfigService configService = mock(UserConfigService.class);
         LlmProvider provider = mock(LlmProvider.class);
-        when(configService.requireAvailableExecutionConfig()).thenReturn(mock(LlmExecutionConfig.class));
+        when(configService.requireAvailableExecutionConfig(ModelTaskRole.DISCUSSION_FAST)).thenReturn(mock(LlmExecutionConfig.class));
         when(providerFactory.createObserved(any(), any())).thenReturn(provider);
         when(service.operation(9L)).thenReturn("rewrite");
         when(service.sourceFingerprint(9L)).thenReturn("f".repeat(64));
@@ -217,7 +218,7 @@ class SelectionAssistanceWorkflowDefinitionTest {
         LlmProviderFactory providerFactory = mock(LlmProviderFactory.class);
         UserConfigService configService = mock(UserConfigService.class);
         LlmProvider provider = mock(LlmProvider.class);
-        when(configService.requireAvailableExecutionConfig()).thenReturn(mock(LlmExecutionConfig.class));
+        when(configService.requireAvailableExecutionConfig(ModelTaskRole.DISCUSSION_FAST)).thenReturn(mock(LlmExecutionConfig.class));
         when(providerFactory.createObserved(any(), any())).thenReturn(provider);
         when(service.operation(9L)).thenReturn("discuss");
         when(service.sourceFingerprint(9L)).thenReturn("f".repeat(64));
@@ -248,7 +249,7 @@ class SelectionAssistanceWorkflowDefinitionTest {
         LlmProviderFactory providerFactory = mock(LlmProviderFactory.class);
         UserConfigService configService = mock(UserConfigService.class);
         LlmProvider provider = mock(LlmProvider.class);
-        when(configService.requireAvailableExecutionConfig()).thenReturn(mock(LlmExecutionConfig.class));
+        when(configService.requireAvailableExecutionConfig(ModelTaskRole.DISCUSSION_FAST)).thenReturn(mock(LlmExecutionConfig.class));
         when(providerFactory.createObserved(any(), any())).thenReturn(provider);
         when(service.operation(9L)).thenReturn("rewrite");
         when(service.sourceFingerprint(9L)).thenReturn("f".repeat(64));
@@ -287,7 +288,7 @@ class SelectionAssistanceWorkflowDefinitionTest {
         LlmProviderFactory providerFactory = mock(LlmProviderFactory.class);
         UserConfigService configService = mock(UserConfigService.class);
         LlmProvider provider = mock(LlmProvider.class);
-        when(configService.requireAvailableExecutionConfig()).thenReturn(mock(LlmExecutionConfig.class));
+        when(configService.requireAvailableExecutionConfig(ModelTaskRole.DISCUSSION_FAST)).thenReturn(mock(LlmExecutionConfig.class));
         when(providerFactory.createObserved(any(), any())).thenReturn(provider);
         when(service.operation(9L)).thenReturn("rewrite");
         when(service.sourceFingerprint(9L)).thenReturn("f".repeat(64));

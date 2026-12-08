@@ -30,6 +30,7 @@ import com.dugnan.moqi.llm.LlmRequest;
 import com.dugnan.moqi.llm.LlmProviderRuntimeConfig;
 import com.dugnan.moqi.llm.LlmResponse;
 import com.dugnan.moqi.llm.LlmResponseMetadata;
+import com.dugnan.moqi.llm.ModelTaskRole;
 import com.dugnan.moqi.planning.PlanningModels.ChapterPlanContent;
 import com.dugnan.moqi.planning.PlanningModels.ChapterPlanView;
 import com.dugnan.moqi.planning.PlanningModels.ScenePlanContent;
@@ -76,7 +77,7 @@ class ChapterGenerationExperimentServiceImplTest {
         when(experimentMapper.selectOne(any())).thenReturn(null);
         when(chapterMapper.selectById(65L)).thenReturn(chapter());
         when(scenePlanQueryPort.loadCurrent(65L)).thenReturn(plan());
-        when(userConfigService.requireAvailableExecutionConfig()).thenReturn(executionConfig());
+        when(userConfigService.requireAvailableExecutionConfig(ModelTaskRole.PROSE_GENERATION)).thenReturn(executionConfig());
         when(experimentMapper.insert(any(ChapterGenerationExperimentEntity.class))).thenAnswer(invocation -> {
             ChapterGenerationExperimentEntity experiment =
                     invocation.getArgument(0, ChapterGenerationExperimentEntity.class);

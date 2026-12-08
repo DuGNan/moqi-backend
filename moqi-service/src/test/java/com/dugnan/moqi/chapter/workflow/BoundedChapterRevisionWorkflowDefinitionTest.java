@@ -18,6 +18,7 @@ import com.dugnan.moqi.llm.LlmExecutionConfig;
 import com.dugnan.moqi.llm.LlmProvider;
 import com.dugnan.moqi.llm.LlmProviderFactory;
 import com.dugnan.moqi.llm.LlmResponse;
+import com.dugnan.moqi.llm.ModelTaskRole;
 
 /**
  * @author dgn
@@ -33,7 +34,7 @@ class BoundedChapterRevisionWorkflowDefinitionTest {
         LlmProviderFactory providerFactory = mock(LlmProviderFactory.class);
         UserConfigService configService = mock(UserConfigService.class);
         LlmProvider provider = mock(LlmProvider.class);
-        when(configService.requireAvailableExecutionConfig()).thenReturn(mock(LlmExecutionConfig.class));
+        when(configService.requireAvailableExecutionConfig(ModelTaskRole.PROSE_GENERATION)).thenReturn(mock(LlmExecutionConfig.class));
         when(providerFactory.createObserved(any(), any())).thenReturn(provider);
         when(service.workflowInput(7L)).thenReturn(Map.of(
                 "revisionBrief", Map.of("findings", java.util.List.of("cause-1", "route-1")),

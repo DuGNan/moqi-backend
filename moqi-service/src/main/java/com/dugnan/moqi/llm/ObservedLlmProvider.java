@@ -109,7 +109,7 @@ final class ObservedLlmProvider implements LlmProvider {
                 metadata.outputTokens(),
                 metadata.totalTokens(),
                 metadata.providerRequestId(),
-                callId);
+                callId, metadata.reasoningTokens());
     }
 
     private long elapsedMillis(long started) {

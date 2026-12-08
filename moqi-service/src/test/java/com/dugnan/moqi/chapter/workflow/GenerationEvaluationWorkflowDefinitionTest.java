@@ -24,6 +24,7 @@ import com.dugnan.moqi.llm.LlmProvider;
 import com.dugnan.moqi.llm.LlmProviderFactory;
 import com.dugnan.moqi.llm.LlmRequest;
 import com.dugnan.moqi.llm.LlmResponse;
+import com.dugnan.moqi.llm.ModelTaskRole;
 import org.mockito.ArgumentCaptor;
 
 /**
@@ -84,7 +85,7 @@ class GenerationEvaluationWorkflowDefinitionTest {
         UserConfigService userConfigService = mock(UserConfigService.class);
         LlmProvider provider = mock(LlmProvider.class);
         LlmExecutionConfig config = mock(LlmExecutionConfig.class);
-        when(userConfigService.requireAvailableExecutionConfig()).thenReturn(config);
+        when(userConfigService.requireAvailableExecutionConfig(ModelTaskRole.EVALUATION_REASONING)).thenReturn(config);
         when(providerFactory.createObserved(any(), any())).thenReturn(provider);
         when(service.semanticSource(9L)).thenReturn("{\"sceneId\":7,\"scene\":\"draft\"}");
         EvaluationFinding finding = new EvaluationFinding("causality-1", "causality", "warning", 0.9D, "llm", 7L,
@@ -122,7 +123,7 @@ class GenerationEvaluationWorkflowDefinitionTest {
         LlmProviderFactory providerFactory = mock(LlmProviderFactory.class);
         UserConfigService userConfigService = mock(UserConfigService.class);
         LlmProvider provider = mock(LlmProvider.class);
-        when(userConfigService.requireAvailableExecutionConfig()).thenReturn(mock(LlmExecutionConfig.class));
+        when(userConfigService.requireAvailableExecutionConfig(ModelTaskRole.EVALUATION_REASONING)).thenReturn(mock(LlmExecutionConfig.class));
         when(providerFactory.createObserved(any(), any())).thenReturn(provider);
         EvaluationFinding finding = new EvaluationFinding("causality-1", "causality", "blocking", 0.95D,
                 "llm", null, "第2段", null, "因果跳跃", "交给后续有界修订", "Brief 必需事件", "第2段",
@@ -149,7 +150,7 @@ class GenerationEvaluationWorkflowDefinitionTest {
         LlmProviderFactory providerFactory = mock(LlmProviderFactory.class);
         UserConfigService userConfigService = mock(UserConfigService.class);
         LlmProvider provider = mock(LlmProvider.class);
-        when(userConfigService.requireAvailableExecutionConfig()).thenReturn(mock(LlmExecutionConfig.class));
+        when(userConfigService.requireAvailableExecutionConfig(ModelTaskRole.EVALUATION_REASONING)).thenReturn(mock(LlmExecutionConfig.class));
         when(providerFactory.createObserved(any(), any())).thenReturn(provider);
         when(provider.generate(any())).thenReturn(new LlmResponse(null, objectMapper.readTree("{\"content\":\"错误字段\"}"), null));
         when(service.semanticSource(9L)).thenReturn("{\"chapter\":\"draft\"}");
@@ -275,7 +276,7 @@ class GenerationEvaluationWorkflowDefinitionTest {
         LlmProviderFactory providerFactory = mock(LlmProviderFactory.class);
         UserConfigService userConfigService = mock(UserConfigService.class);
         LlmProvider provider = mock(LlmProvider.class);
-        when(userConfigService.requireAvailableExecutionConfig()).thenReturn(mock(LlmExecutionConfig.class));
+        when(userConfigService.requireAvailableExecutionConfig(ModelTaskRole.EVALUATION_REASONING)).thenReturn(mock(LlmExecutionConfig.class));
         when(providerFactory.createObserved(any(), any())).thenReturn(provider);
         when(service.semanticSource(9L)).thenReturn(source);
         when(provider.generate(any())).thenReturn(new LlmResponse(null, objectMapper.readTree(output), null));

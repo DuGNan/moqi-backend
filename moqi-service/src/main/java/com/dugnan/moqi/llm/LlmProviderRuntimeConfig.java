@@ -11,6 +11,9 @@ public final class LlmProviderRuntimeConfig {
     private final String baseUrl;
     private final String apiKey;
     private final String model;
+    private final Boolean thinkingEnabled;
+    private final boolean embedding;
+    private final String reasoningEffort;
 
     /**
      * 创建最小作用域的 Provider 敏感配置快照。
@@ -21,6 +24,14 @@ public final class LlmProviderRuntimeConfig {
      * @param model 模型标识
      */
     public LlmProviderRuntimeConfig(String provider, String baseUrl, String apiKey, String model) {
+        this(provider, baseUrl, apiKey, model, null, false, null);
+    }
+
+    public LlmProviderRuntimeConfig(String provider, String baseUrl, String apiKey, String model,
+            Boolean thinkingEnabled, boolean embedding, String reasoningEffort) {
+        this.reasoningEffort = reasoningEffort;
+        this.embedding = embedding;
+        this.thinkingEnabled = thinkingEnabled;
         this.provider = provider;
         this.baseUrl = baseUrl;
         this.apiKey = apiKey;
@@ -61,6 +72,18 @@ public final class LlmProviderRuntimeConfig {
      */
     public String model() {
         return model;
+    }
+
+    public String reasoningEffort() {
+        return reasoningEffort;
+    }
+
+    public boolean embedding() {
+        return embedding;
+    }
+
+    public Boolean thinkingEnabled() {
+        return thinkingEnabled;
     }
 
     @Override

@@ -31,6 +31,7 @@ import com.dugnan.moqi.llm.LlmRequest;
 import com.dugnan.moqi.llm.LlmResponse;
 import com.dugnan.moqi.llm.LlmResponseFormat;
 import com.dugnan.moqi.llm.LlmRole;
+import com.dugnan.moqi.llm.ModelTaskRole;
 
 /**
  * @author dgn
@@ -40,6 +41,8 @@ import com.dugnan.moqi.llm.LlmRole;
 @Component
 public class GenerationEvaluationWorkflowDefinition implements AgentWorkflowDefinition {
 
+    private static final int DIRECT_OUTPUT_TOKENS = 2048;
+    private static final int THINKING_OUTPUT_TOKENS = 8192;
     private static final double MIN_CONFIDENCE = 0D;
     private static final double MAX_CONFIDENCE = 1D;
     private static final String ISSUE_KEY_FIELD = "issueKey";
@@ -183,7 +186,7 @@ public class GenerationEvaluationWorkflowDefinition implements AgentWorkflowDefi
 
     private EvaluationBatch evaluateSource(Long reportId, AgentStepExecutionContext context, String source) {
         try {
-            LlmExecutionConfig config = userConfigService.requireAvailableExecutionConfig();
+            LlmExecutionConfig config = userConfigService.requireAvailableExecutionConfig(ModelTaskRole.EVALUATION_REASONING);
             LlmProvider provider = providerFactory.createObserved(config,
                     observedCallContext(reportId, context, SEMANTIC_EVALUATE, "evaluation")
                     .promptTemplateVersion(GenerationEvaluationServiceImpl.EVALUATOR_VERSION)
@@ -205,7 +208,8 @@ public class GenerationEvaluationWorkflowDefinition implements AgentWorkflowDefi
                             信息获得顺序、敌方行动合理性、专名首次介绍、伪技术解释、事件压缩、描写/对话有效性和结尾兑现。
                             """),
                     new LlmMessage(LlmRole.USER, source)),
-                    new LlmOptions(2048, null, List.of(), LlmResponseFormat.JSON_OBJECT)));
+                    new LlmOptions(config.thinkingEnabled() ? THINKING_OUTPUT_TOKENS : DIRECT_OUTPUT_TOKENS,
+                            null, List.of(), LlmResponseFormat.JSON_OBJECT)));
             evaluationService.recordModelCall(reportId,
                     response == null || response.metadata() == null ? null : response.metadata().modelCallId());
             JsonNode content = response == null ? null : response.structuredContent();
@@ -508,7 +512,7 @@ public class GenerationEvaluationWorkflowDefinition implements AgentWorkflowDefi
 
     private String revise(Long reportId, List<EvaluationFinding> findings, AgentStepExecutionContext context) {
         try {
-            LlmExecutionConfig config = userConfigService.requireAvailableExecutionConfig();
+            LlmExecutionConfig config = userConfigService.requireAvailableExecutionConfig(ModelTaskRole.EVALUATION_REASONING);
             LlmProvider provider = providerFactory.createObserved(config,
                     observedCallContext(reportId, context, REVISE_CANDIDATE, "revision")
                             .promptTemplateVersion("generation-revision-v1")
@@ -518,7 +522,8 @@ public class GenerationEvaluationWorkflowDefinition implements AgentWorkflowDefi
                             "仅输出 JSON 对象 {\"revisionContent\":\"...\"}，只改写给定证据范围，不确认或修改故事事实。"),
                     new LlmMessage(LlmRole.USER,
                             objectMapper.writeValueAsString(evaluationService.revisionInput(reportId, findings)))),
-                    new LlmOptions(2048, null, List.of(), LlmResponseFormat.JSON_OBJECT)));
+                    new LlmOptions(config.thinkingEnabled() ? THINKING_OUTPUT_TOKENS : DIRECT_OUTPUT_TOKENS,
+                            null, List.of(), LlmResponseFormat.JSON_OBJECT)));
             JsonNode output = response == null ? null : response.structuredContent();
             if (output == null || !output.isObject() || output.size() != 1
                     || !output.has("revisionContent") || !output.get("revisionContent").isTextual()) {

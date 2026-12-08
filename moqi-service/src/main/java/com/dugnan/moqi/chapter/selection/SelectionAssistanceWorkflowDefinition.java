@@ -28,6 +28,7 @@ import com.dugnan.moqi.llm.LlmRequest;
 import com.dugnan.moqi.llm.LlmResponse;
 import com.dugnan.moqi.llm.LlmResponseFormat;
 import com.dugnan.moqi.llm.LlmRole;
+import com.dugnan.moqi.llm.ModelTaskRole;
 import com.dugnan.moqi.context.StoryContextSnapshot;
 
 /**
@@ -110,7 +111,7 @@ public class SelectionAssistanceWorkflowDefinition implements AgentWorkflowDefin
             return AgentStepResult.completed(Map.of("assistanceId", assistanceId, "operation", operation),
                     Map.of("assistanceId", assistanceId), null);
         }
-        LlmExecutionConfig config = userConfigService.requireAvailableExecutionConfig();
+        LlmExecutionConfig config = userConfigService.requireAvailableExecutionConfig(ModelTaskRole.DISCUSSION_FAST);
         String logicalCallRef = "agent-step:" + context.stepId() + ":selection-assistance";
         LlmProvider provider = providerFactory.createObserved(config,
                 LlmCallContext.builder(workflowType(), stepKey)

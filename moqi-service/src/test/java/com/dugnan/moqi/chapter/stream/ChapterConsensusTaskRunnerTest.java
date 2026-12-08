@@ -34,17 +34,18 @@ import com.dugnan.moqi.context.StoryContextItem;
 import com.dugnan.moqi.context.StoryContextSourceType;
 import com.dugnan.moqi.context.StoryContextSnapshot;
 import com.dugnan.moqi.context.StoryContextTaskBindingService;
+import com.dugnan.moqi.llm.LlmExecutionConfig;
 import com.dugnan.moqi.llm.LlmProvider;
 import com.dugnan.moqi.llm.LlmProviderCapabilities;
 import com.dugnan.moqi.llm.LlmProviderFactory;
 import com.dugnan.moqi.llm.LlmProviderError;
 import com.dugnan.moqi.llm.LlmProviderException;
-import com.dugnan.moqi.llm.LlmExecutionConfig;
 import com.dugnan.moqi.llm.LlmExecutionConfigDescriptor;
 import com.dugnan.moqi.llm.LlmProviderRuntimeConfig;
 import com.dugnan.moqi.llm.LlmRequest;
 import com.dugnan.moqi.llm.LlmResponse;
 import com.dugnan.moqi.llm.LlmResponseFormat;
+import com.dugnan.moqi.llm.ModelTaskRole;
 
 /**
  * @author dgn
@@ -192,7 +193,7 @@ class ChapterConsensusTaskRunnerTest {
                         "test-key",
                         "deepseek-v4-flash"),
                 new LlmExecutionConfigDescriptor("deepseek", "deepseek-v4-flash", 1, 1));
-        when(userConfigService.requireAvailableExecutionConfig()).thenReturn(executionConfig);
+        when(userConfigService.requireAvailableExecutionConfig(ModelTaskRole.DISCUSSION_FAST)).thenReturn(executionConfig);
         when(providerFactory.create(any())).thenReturn(provider);
         when(providerFactory.createObserved(any(), any())).thenReturn(provider);
         when(provider.capabilities()).thenReturn(

@@ -23,6 +23,7 @@ import com.dugnan.moqi.llm.LlmRequest;
 import com.dugnan.moqi.llm.LlmResponse;
 import com.dugnan.moqi.llm.LlmResponseFormat;
 import com.dugnan.moqi.llm.LlmRole;
+import com.dugnan.moqi.llm.ModelTaskRole;
 
 /**
  * @author dgn
@@ -95,7 +96,7 @@ public class ProseImpactWorkflowDefinition implements AgentWorkflowDefinition {
 
     private ModelResult analyze(Long reportId, AgentStepExecutionContext context) {
         try {
-            LlmExecutionConfig config = configService.requireAvailableExecutionConfig();
+            LlmExecutionConfig config = configService.requireAvailableExecutionConfig(ModelTaskRole.EVALUATION_REASONING);
             LlmProvider provider = providerFactory.createObserved(config,
                     LlmCallContext.builder(workflowType(), ProseImpactServiceImpl.ANALYZE_STEP)
                             .workId(number(context.input().get("workId")))

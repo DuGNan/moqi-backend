@@ -9,5 +9,10 @@ public record LlmExecutionConfigDescriptor(
         String provider,
         String model,
         Integer configVersion,
-        Integer credentialVersion) {
+        Integer credentialVersion,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        String configKey) {
+    public LlmExecutionConfigDescriptor(String provider, String model, Integer configVersion, Integer credentialVersion) {
+        this(provider, model, configVersion, credentialVersion, null);
+    }
 }

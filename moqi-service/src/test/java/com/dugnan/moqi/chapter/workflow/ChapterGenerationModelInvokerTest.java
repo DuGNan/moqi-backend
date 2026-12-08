@@ -45,6 +45,7 @@ import com.dugnan.moqi.llm.LlmStreamCall;
 import com.dugnan.moqi.llm.LlmStreamEvent;
 import com.dugnan.moqi.llm.LlmStreamResult;
 import com.dugnan.moqi.llm.LlmStreamStatus;
+import com.dugnan.moqi.llm.ModelTaskRole;
 
 /**
  * @author dgn
@@ -85,7 +86,7 @@ class ChapterGenerationModelInvokerTest {
         lenient().when(snapshot.contentHash()).thenReturn("snapshot-hash");
         lenient().when(snapshot.toMessages()).thenReturn(List.of(new LlmMessage(LlmRole.SYSTEM, "上下文")));
         lenient().when(providerFactory.createObserved(any(), any())).thenReturn(provider);
-        lenient().when(userConfigService.requireAvailableExecutionConfig()).thenReturn(executionConfig);
+        lenient().when(userConfigService.requireAvailableExecutionConfig(ModelTaskRole.PROSE_GENERATION)).thenReturn(executionConfig);
     }
 
     @Test
@@ -151,7 +152,7 @@ class ChapterGenerationModelInvokerTest {
     @Test
     void rejectsAStalePersistedExecutionConfigurationBeforeCreatingProvider() throws Exception {
         ChapterGenerationEntity generation = generation();
-        when(userConfigService.requireAvailableExecutionConfig()).thenReturn(new LlmExecutionConfig(
+        when(userConfigService.requireAvailableExecutionConfig(ModelTaskRole.PROSE_GENERATION)).thenReturn(new LlmExecutionConfig(
                 executionConfig.runtimeConfig(), new LlmExecutionConfigDescriptor("fake", "other", 2, 1)));
 
         assertThatThrownBy(() -> invoker.prepareScene(generation))

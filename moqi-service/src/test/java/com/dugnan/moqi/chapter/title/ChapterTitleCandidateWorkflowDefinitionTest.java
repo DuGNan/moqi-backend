@@ -22,6 +22,7 @@ import com.dugnan.moqi.llm.LlmProvider;
 import com.dugnan.moqi.llm.LlmProviderFactory;
 import com.dugnan.moqi.llm.LlmRequest;
 import com.dugnan.moqi.llm.LlmResponse;
+import com.dugnan.moqi.llm.ModelTaskRole;
 
 /**
  * @author dgn
@@ -81,7 +82,7 @@ class ChapterTitleCandidateWorkflowDefinitionTest {
         LlmProviderFactory providerFactory = mock(LlmProviderFactory.class);
         UserConfigService configService = mock(UserConfigService.class);
         LlmProvider provider = mock(LlmProvider.class);
-        when(configService.requireAvailableExecutionConfig()).thenReturn(mock(LlmExecutionConfig.class));
+        when(configService.requireAvailableExecutionConfig(ModelTaskRole.DISCUSSION_FAST)).thenReturn(mock(LlmExecutionConfig.class));
         when(providerFactory.createObserved(any(), any())).thenReturn(provider);
         when(service.markRunning(9L, 1)).thenReturn(true);
         when(service.sourceFingerprint(9L)).thenReturn("f".repeat(64));

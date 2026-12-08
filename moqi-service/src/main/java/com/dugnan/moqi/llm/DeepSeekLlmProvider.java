@@ -60,13 +60,17 @@ public class DeepSeekLlmProvider implements LlmProvider {
     private static final String CHAT_COMPLETIONS_PATH = "/chat/completions";
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(5);
     private static final Duration READ_TIMEOUT = Duration.ofSeconds(60);
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper()
+            .disable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
     private static final LlmProviderCapabilities CAPABILITIES =
             new LlmProviderCapabilities(true, true, false, MAX_CONTEXT_TOKENS, MAX_OUTPUT_TOKENS);
 
     private final RestClient restClient;
     private final WebClient webClient;
     private final String model;
+    private final Boolean defaultThinking;
+    private final boolean embedding;
+    private final String reasoningEffort;
 
     /**
      * 使用默认连接与读取超时创建 DeepSeek Provider。
@@ -74,7 +78,8 @@ public class DeepSeekLlmProvider implements LlmProvider {
      * @param config 供应商运行时配置
      */
     public DeepSeekLlmProvider(LlmProviderRuntimeConfig config) {
-        this(config, CONNECT_TIMEOUT, READ_TIMEOUT);
+        this(config, CONNECT_TIMEOUT, Boolean.TRUE.equals(config.thinkingEnabled())
+                ? Duration.ofMinutes(3) : READ_TIMEOUT);
     }
 
     DeepSeekLlmProvider(
@@ -97,6 +102,9 @@ public class DeepSeekLlmProvider implements LlmProvider {
                 .defaultHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
                 .build();
         this.model = config.model();
+        this.defaultThinking = config.thinkingEnabled();
+        this.embedding = config.embedding();
+        this.reasoningEffort = config.reasoningEffort();
     }
 
     @Override
@@ -107,30 +115,33 @@ public class DeepSeekLlmProvider implements LlmProvider {
     @Override
     public LlmResponse generate(LlmRequest request, Consumer<String> rawOutput) {
         try {
-            ResponseEntity<ChatCompletion> response =
+            ResponseEntity<JsonNode> response =
                     restClient.post()
                             .uri(CHAT_COMPLETIONS_PATH)
                             .body(apiRequestBody(request, false))
                             .retrieve()
-                            .toEntity(ChatCompletion.class);
-            ChatCompletion body = response.getBody();
+                            .toEntity(JsonNode.class);
+            JsonNode raw = response.getBody();
+            ChatCompletion body = raw == null ? null : OBJECT_MAPPER.convertValue(raw, ChatCompletion.class);
             if (body == null || body.choices() == null || body.choices().isEmpty()) {
                 logInvalidStructuredResponse("empty_choices", null);
                 throw new LlmProviderException(LlmProviderError.INVALID_RESPONSE);
             }
             ChatCompletion.Choice choice = body.choices().get(0);
+            LlmResponseMetadata responseMetadata = metadata(body.id(), body.model(),
+                    choice == null ? null : choice.finishReason(), body.usage(), reasoningTokens(raw));
             if (choice == null || choice.message() == null
                     || !StringUtils.hasText(choice.message().content())) {
                 logInvalidStructuredResponse("empty_content", null);
-                throw new LlmProviderException(LlmProviderError.INVALID_RESPONSE);
+                throw new LlmProviderException(LlmProviderError.INVALID_RESPONSE, responseMetadata);
             }
             String content = choice.message().content();
             rawOutput.accept(content);
-            JsonNode structuredContent = structuredContent(request, content);
-            return new LlmResponse(
-                    content,
-                    structuredContent,
-                    metadata(body.id(), body.model(), choice.finishReason(), body.usage()));
+            try {
+                return new LlmResponse(content, structuredContent(request, content), responseMetadata);
+            } catch (LlmProviderException exception) {
+                throw new LlmProviderException(exception.getError(), responseMetadata);
+            }
         } catch (RuntimeException exception) {
             throw mapException(exception);
         }
@@ -159,6 +170,10 @@ public class DeepSeekLlmProvider implements LlmProvider {
 
     @Override
     public void testConnection() {
+        if (embedding) {
+            testEmbeddingConnection();
+            return;
+        }
         LlmRequest request = new LlmRequest(
                 List.of(new LlmMessage(LlmRole.USER, "仅回复 OK")),
                 new LlmOptions(CONNECTION_TEST_MAX_TOKENS, null, List.of(), LlmResponseFormat.TEXT));
@@ -175,6 +190,20 @@ public class DeepSeekLlmProvider implements LlmProvider {
             }
             ChatCompletion.Choice choice = body.choices().get(0);
             if (!hasConnectionTestContent(choice)) {
+                throw new LlmProviderException(LlmProviderError.INVALID_RESPONSE);
+            }
+        } catch (RuntimeException exception) {
+            throw mapException(exception);
+        }
+    }
+
+    private void testEmbeddingConnection() {
+        try {
+            JsonNode result = restClient.post().uri("/embeddings")
+                    .body(java.util.Map.of("model", model, "input", "连接检测"))
+                    .retrieve().body(JsonNode.class);
+            JsonNode vector = result == null ? null : result.path("data").path(0).path("embedding");
+            if (vector == null || !vector.isArray() || vector.isEmpty() || !vector.get(0).isNumber()) {
                 throw new LlmProviderException(LlmProviderError.INVALID_RESPONSE);
             }
         } catch (RuntimeException exception) {
@@ -221,12 +250,22 @@ public class DeepSeekLlmProvider implements LlmProvider {
 
     private ObjectNode apiRequestBody(LlmRequest request, boolean isStream) {
         ObjectNode body = OBJECT_MAPPER.valueToTree(apiRequest(request, isStream));
+        Boolean thinking = request.options().thinkingEnabled();
+        if (thinking == null) {
+            thinking = defaultThinking;
+        }
+        if (Boolean.TRUE.equals(thinking) && StringUtils.hasText(reasoningEffort)) {
+            body.put("reasoning_effort", reasoningEffort);
+        }
+        if (isStream) {
+            body.putObject("stream_options").put("include_usage", true);
+        }
         body.putObject("thinking").put("type",
-                Boolean.TRUE.equals(request.options().thinkingEnabled()) ? "enabled" : "disabled");
+                Boolean.TRUE.equals(thinking) ? "enabled" : "disabled");
         return body;
     }
 
-    private Flux<ChatCompletionChunk> streamChunks(LlmRequest request) {
+    private Flux<StreamChunk> streamChunks(LlmRequest request) {
         return webClient.post()
                 .uri(CHAT_COMPLETIONS_PATH)
                 .bodyValue(apiRequestBody(request, true))
@@ -237,12 +276,20 @@ public class DeepSeekLlmProvider implements LlmProvider {
                 .map(this::parseStreamChunk);
     }
 
-    private ChatCompletionChunk parseStreamChunk(String content) {
+    private StreamChunk parseStreamChunk(String content) {
         try {
-            return OBJECT_MAPPER.readValue(content, ChatCompletionChunk.class);
+            JsonNode raw = OBJECT_MAPPER.readTree(content);
+            return new StreamChunk(OBJECT_MAPPER.treeToValue(raw, ChatCompletionChunk.class), reasoningTokens(raw));
         } catch (JsonProcessingException exception) {
             throw new LlmProviderException(LlmProviderError.INVALID_RESPONSE);
         }
+    }
+
+    private record StreamChunk(ChatCompletionChunk content, Integer reasoningTokens) { }
+
+    private static Integer reasoningTokens(JsonNode raw) {
+        JsonNode tokens = raw.path("usage").path("completion_tokens_details").path("reasoning_tokens");
+        return tokens.isIntegralNumber() && tokens.canConvertToInt() ? tokens.intValue() : null;
     }
 
     private Role role(LlmRole role) {
@@ -297,7 +344,7 @@ public class DeepSeekLlmProvider implements LlmProvider {
             String requestId,
             String responseModel,
             ChatCompletionFinishReason finishReason,
-            Usage usage) {
+            Usage usage, Integer reasoningTokens) {
         return new LlmResponseMetadata(
                 "deepseek",
                 StringUtils.hasText(responseModel) ? responseModel : model,
@@ -305,7 +352,7 @@ public class DeepSeekLlmProvider implements LlmProvider {
                 usage == null ? null : usage.promptTokens(),
                 usage == null ? null : usage.completionTokens(),
                 usage == null ? null : usage.totalTokens(),
-                requestId);
+                requestId, null, reasoningTokens);
     }
 
     private LlmProviderException mapException(Throwable exception) {
@@ -370,6 +417,7 @@ public class DeepSeekLlmProvider implements LlmProvider {
         private String responseModel;
         private ChatCompletionFinishReason finishReason;
         private Usage usage;
+        private Integer reasoningTokens;
 
         private DeepSeekStreamCall(Consumer<LlmStreamEvent> consumer) {
             this.consumer = consumer;
@@ -382,7 +430,8 @@ public class DeepSeekLlmProvider implements LlmProvider {
             }
         }
 
-        private void onChunk(ChatCompletionChunk chunk) {
+        private void onChunk(StreamChunk event) {
+            ChatCompletionChunk chunk = event.content();
             if (status.get() != LlmStreamStatus.RUNNING || chunk == null) {
                 return;
             }
@@ -390,6 +439,7 @@ public class DeepSeekLlmProvider implements LlmProvider {
             responseModel = chunk.model();
             if (chunk.usage() != null) {
                 usage = chunk.usage();
+                reasoningTokens = event.reasoningTokens();
             }
             if (chunk.choices() != null && !chunk.choices().isEmpty()) {
                 ChatCompletionChunk.ChunkChoice choice = chunk.choices().get(0);
@@ -436,7 +486,7 @@ public class DeepSeekLlmProvider implements LlmProvider {
         }
 
         private LlmResponseMetadata currentMetadata() {
-            return metadata(requestId, responseModel, finishReason, usage);
+            return metadata(requestId, responseModel, finishReason, usage, reasoningTokens);
         }
 
         @Override

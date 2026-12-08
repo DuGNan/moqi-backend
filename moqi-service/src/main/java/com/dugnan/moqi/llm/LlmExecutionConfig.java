@@ -8,4 +8,8 @@ package com.dugnan.moqi.llm;
 public record LlmExecutionConfig(
         LlmProviderRuntimeConfig runtimeConfig,
         LlmExecutionConfigDescriptor descriptor) {
+
+    public boolean thinkingEnabled() {
+        return Boolean.TRUE.equals(runtimeConfig.thinkingEnabled());
+    }
 }

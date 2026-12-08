@@ -1,5 +1,6 @@
 package com.dugnan.moqi.impact;
 
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
@@ -29,6 +30,7 @@ import com.dugnan.moqi.llm.LlmProviderFactory;
 import com.dugnan.moqi.llm.LlmProviderRuntimeConfig;
 import com.dugnan.moqi.llm.LlmResponse;
 import com.dugnan.moqi.llm.LlmRequest;
+import com.dugnan.moqi.llm.ModelTaskRole;
 import com.dugnan.moqi.impact.ProseImpactModels.ImpactAnalysis;
 
 @ExtendWith(MockitoExtension.class)
@@ -43,7 +45,7 @@ class ProseImpactWorkflowDefinitionTest {
     @BeforeEach
     void setUp() {
         workflow = new ProseImpactWorkflowDefinition(service, providerFactory, configService, objectMapper);
-        lenient().when(configService.requireAvailableExecutionConfig()).thenReturn(new LlmExecutionConfig(
+        lenient().when(configService.requireAvailableExecutionConfig(ModelTaskRole.EVALUATION_REASONING)).thenReturn(new LlmExecutionConfig(
                 new LlmProviderRuntimeConfig("fake", "http://fake", "test-only", "fake-model"),
                 new LlmExecutionConfigDescriptor("fake", "fake-model", 1, 1)));
         lenient().when(providerFactory.createObserved(any(), any())).thenReturn(fakeProvider);

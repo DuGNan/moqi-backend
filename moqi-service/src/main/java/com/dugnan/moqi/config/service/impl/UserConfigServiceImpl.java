@@ -16,6 +16,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -34,12 +35,13 @@ import com.dugnan.moqi.credential.CredentialSecurityException;
 import com.dugnan.moqi.credential.CredentialStateConflictException;
 import com.dugnan.moqi.credential.CredentialSummary;
 import com.dugnan.moqi.credential.LlmCredentialService;
-import com.dugnan.moqi.llm.LlmProviderException;
 import com.dugnan.moqi.llm.LlmCallContext;
 import com.dugnan.moqi.llm.LlmExecutionConfig;
+import com.dugnan.moqi.llm.LlmProviderException;
 import com.dugnan.moqi.llm.LlmExecutionConfigDescriptor;
 import com.dugnan.moqi.llm.LlmProviderFactory;
 import com.dugnan.moqi.llm.LlmProviderRuntimeConfig;
+import com.dugnan.moqi.llm.ModelTaskRole;
 
 /**
  * @author dgn
@@ -51,6 +53,16 @@ public class UserConfigServiceImpl implements UserConfigService {
 
     private static final String LOCAL_USER = "local-user";
     private static final String MODEL_CONFIG_KEY = "model.active";
+    private static final String BASE_URL = "baseUrl";
+    private static final String USE_DEFAULT = "useDefault";
+    private static final String USE_DEFAULT_KEY = "useDefaultKey";
+    private static final String HTTPS_PREFIX = "https://";
+    private static final String EFFORT = "reasoningEffort";
+    private static final Set<String> EFFORT_LEVELS = Set.of("low", "high", "max");
+    private static final String THINKING = "thinkingEnabled";
+    private static final Set<String> MODEL_ROLE_KEYS = java.util.Arrays.stream(ModelTaskRole.values())
+            .map(ModelTaskRole::configKey).collect(java.util.stream.Collectors.toUnmodifiableSet());
+
     private static final String DEEPSEEK_PROVIDER = "deepseek";
     private static final String DEEPSEEK_PROVIDER_NAME = "DeepSeek";
     private static final String API_KEY_CREDENTIAL_TYPE = "api_key";
@@ -91,6 +103,9 @@ public class UserConfigServiceImpl implements UserConfigService {
             "credential");
     private static final Set<String> ALLOWED_NUMERIC_KEY_NAMES = Set.of("maxtokens");
 
+    @Value("#{'${moqi.llm.trusted-role-endpoints:https://api.deepseek.com}'.split(',')}")
+    private Set<String> trustedRoleEndpoints = Set.of(DEEPSEEK_BASE_URL);
+
     private final UserConfigMapper configMapper;
     private final ObjectMapper objectMapper;
     private final LlmProviderFactory providerFactory;
@@ -122,7 +137,7 @@ public class UserConfigServiceImpl implements UserConfigService {
         UserConfigEntity entity = findConfig(key);
         if (entity == null) {
             ObjectNode emptyValue = objectMapper.createObjectNode();
-            if (MODEL_CONFIG_KEY.equals(key)) {
+            if (isModelKey(key)) {
                 emptyValue.put("apiKeyConfigured", false);
             }
             return new UserConfigDetail(
@@ -133,11 +148,12 @@ public class UserConfigServiceImpl implements UserConfigService {
                     0,
                     null);
         }
-        JsonNode publicValue = MODEL_CONFIG_KEY.equals(key)
+        JsonNode stored = parse(entity.getConfigValue());
+        JsonNode publicValue = isModelKey(key)
                 ? sanitizeModelConfig(
-                        parse(entity.getConfigValue()),
-                        credentialService.summary(modelCredentialIdentity()))
-                : sanitize(parse(entity.getConfigValue()));
+                        stored,
+                        credentialService.summary(readCredential(key, stored)))
+                : sanitize(stored);
         return new UserConfigDetail(
                 entity.getId(),
                 entity.getUserId(),
@@ -164,25 +180,30 @@ public class UserConfigServiceImpl implements UserConfigService {
         }
 
         boolean hasModelSecretOperation = request.apiKey() != null || request.clearApiKey() != null;
-        if (!MODEL_CONFIG_KEY.equals(key) && hasModelSecretOperation) {
-            throw badRequest("只有 model.active 可以提交 apiKey 或 clearApiKey");
+        if (!isModelKey(key) && hasModelSecretOperation) {
+            throw badRequest("只有模型配置可以提交 apiKey 或 clearApiKey");
         }
 
         UserConfigEntity entity = findConfig(key);
         if (entity == null) {
-            JsonNode valueToSave = MODEL_CONFIG_KEY.equals(key)
-                    ? normalizeModelConfig(configValue, request)
+            JsonNode valueToSave = isModelKey(key)
+                    ? normalizeModelConfig(key, configValue, request)
                     : configValue;
             UserConfigSaved saved = createConfig(key, request.baseVersion(), valueToSave);
             applyCredentialOperation(key, request);
             return saved;
         }
+        if (MODEL_ROLE_KEYS.contains(key) && !StringUtils.hasText(request.apiKey())
+                && !configValue.path(BASE_URL).asText(DEEPSEEK_BASE_URL)
+                        .equals(parse(entity.getConfigValue()).path(BASE_URL).asText(DEEPSEEK_BASE_URL))) {
+            throw badRequest("变更角色端点时需要提供对应端点的凭据");
+        }
         int currentVersion = version(entity);
         if (request.baseVersion() != currentVersion) {
             throw versionConflict();
         }
-        JsonNode valueToSave = MODEL_CONFIG_KEY.equals(key)
-                ? normalizeModelConfig(configValue, request)
+        JsonNode valueToSave = isModelKey(key)
+                ? normalizeModelConfig(key, configValue, request)
                 : configValue;
 
         int nextVersion = currentVersion + 1;
@@ -209,32 +230,40 @@ public class UserConfigServiceImpl implements UserConfigService {
         JsonNode configValue = entity == null
                 ? objectMapper.createObjectNode()
                 : parse(entity.getConfigValue());
-        return toModelStatus(
+        return toModelStatus(MODEL_CONFIG_KEY,
                 configValue,
-                credentialService.summary(modelCredentialIdentity()),
+                credentialService.summary(modelCredentialIdentity(MODEL_CONFIG_KEY)),
                 entity == null ? 0 : version(entity));
     }
 
     @Override
     public ModelStatus testModelConnection(Integer baseVersion) {
+        return testModelConnection(MODEL_CONFIG_KEY, baseVersion);
+    }
+
+    @Override
+    public ModelStatus testModelConnection(String key, Integer baseVersion) {
+        if (key == null || !isModelKey(key)) {
+            throw badRequest("无效的模型配置");
+        }
         if (baseVersion == null) {
             throw badRequest("baseVersion 不能为空");
         }
-        UserConfigEntity entity = findConfig(MODEL_CONFIG_KEY);
+        UserConfigEntity entity = findConfig(key);
         if (entity == null || version(entity) != baseVersion) {
             throw versionConflict();
         }
         JsonNode configValue = parse(entity.getConfigValue());
         String model = text(configValue, "defaultModel");
-        CredentialSummary credential = credentialService.summary(modelCredentialIdentity());
-        if (!credential.configured() || !ALLOWED_MODELS.contains(model)) {
+        CredentialSummary credential = credentialService.summary(readCredential(key, configValue));
+        if (!credential.configured() || !validModel(key, text(configValue, BASE_URL), model)) {
             throw badRequest("DeepSeek 模型尚未配置");
         }
 
         String testStatus = "success";
         String safeError = null;
         try {
-            LlmProviderRuntimeConfig runtimeConfig = runtimeConfig(configValue);
+            LlmProviderRuntimeConfig runtimeConfig = runtimeConfig(key, configValue);
             LlmExecutionConfig executionConfig = new LlmExecutionConfig(
                     runtimeConfig,
                     new LlmExecutionConfigDescriptor(
@@ -245,7 +274,7 @@ public class UserConfigServiceImpl implements UserConfigService {
             providerFactory.createObserved(
                             executionConfig,
                             LlmCallContext.builder("model_configuration", "test_connection")
-                                    .logicalCallId("model-test:" + version(entity))
+                                    .logicalCallId("model-test:" + key + ":" + version(entity))
                                     .promptTemplateVersion("connection-test-v1")
                                     .sourceFingerprint("config:" + version(entity))
                                     .build())
@@ -270,7 +299,7 @@ public class UserConfigServiceImpl implements UserConfigService {
         UpdateWrapper<UserConfigEntity> update = new UpdateWrapper<UserConfigEntity>()
                 .eq("id", entity.getId())
                 .eq("user_id", LOCAL_USER)
-                .eq("config_key", MODEL_CONFIG_KEY)
+                .eq("config_key", key)
                 .eq("version", baseVersion)
                 .eq("deleted", 0)
                 .set("config_value", write(testedConfig))
@@ -279,64 +308,75 @@ public class UserConfigServiceImpl implements UserConfigService {
         if (configMapper.update(null, update) != 1) {
             throw versionConflict();
         }
-        return toModelStatus(testedConfig, credential, nextVersion);
+        return toModelStatus(key, testedConfig, credential, nextVersion);
     }
 
     @Override
     public LlmProviderRuntimeConfig requireAvailableModelConfig() {
-        UserConfigEntity entity = findConfig(MODEL_CONFIG_KEY);
-        if (entity == null) {
-            throw modelUnavailable();
-        }
-        JsonNode configValue = parse(entity.getConfigValue());
-        CredentialSummary credential = credentialService.summary(modelCredentialIdentity());
-        ModelStatus modelStatus = toModelStatus(configValue, credential, version(entity));
-        if (!modelStatus.available()) {
-            throw modelUnavailable();
-        }
-        try {
-            return runtimeConfig(configValue);
-        } catch (CredentialSecurityException exception) {
-            throw modelCredentialUnavailable(exception);
-        }
+        return requireAvailableExecutionConfig().runtimeConfig();
     }
 
     @Override
     public LlmExecutionConfig requireAvailableExecutionConfig() {
-        UserConfigEntity entity = findConfig(MODEL_CONFIG_KEY);
+        return executionConfig(MODEL_CONFIG_KEY, findConfig(MODEL_CONFIG_KEY));
+    }
+
+    @Override
+    public LlmExecutionConfig requireAvailableExecutionConfig(ModelTaskRole role) {
+        String key = role.configKey();
+        UserConfigEntity route = findConfig(key);
+        if (route == null || parse(route.getConfigValue()).path(USE_DEFAULT).asBoolean(false)) {
+            return requireAvailableExecutionConfig();
+        }
+        return executionConfig(key, route);
+    }
+
+    private LlmExecutionConfig executionConfig(String key, UserConfigEntity entity) {
         if (entity == null) {
             throw modelUnavailable();
         }
         JsonNode configValue = parse(entity.getConfigValue());
-        CredentialSummary credential = credentialService.summary(modelCredentialIdentity());
-        ModelStatus modelStatus = toModelStatus(configValue, credential, version(entity));
+        CredentialSummary credential = credentialService.summary(readCredential(key, configValue));
+        ModelStatus modelStatus = toModelStatus(key, configValue, credential, version(entity));
         if (!modelStatus.available()) {
             throw modelUnavailable();
         }
         try {
-            LlmProviderRuntimeConfig runtimeConfig = runtimeConfig(configValue);
+            LlmProviderRuntimeConfig runtimeConfig = runtimeConfig(key, configValue);
             return new LlmExecutionConfig(
                     runtimeConfig,
                     new LlmExecutionConfigDescriptor(
-                            runtimeConfig.provider(), runtimeConfig.model(), version(entity), credential.version()));
+                            runtimeConfig.provider(), runtimeConfig.model(), version(entity), credential.version(),
+                            MODEL_CONFIG_KEY.equals(key) ? null : key));
         } catch (CredentialSecurityException exception) {
             throw modelCredentialUnavailable(exception);
         }
     }
 
-    private ModelStatus toModelStatus(
+    private boolean reasoningRole(String key) {
+        return key.endsWith("_reasoning") || "model.role.discussion_deep".equals(key);
+    }
+
+    private boolean validModel(String key, String endpoint, String model) {
+        if (DEEPSEEK_BASE_URL.equals(endpoint)) {
+            return model != null && ALLOWED_MODELS.contains(model);
+        }
+        return endpoint != null && MODEL_ROLE_KEYS.contains(key) && trustedRoleEndpoints.contains(endpoint)
+                && model != null && model.matches("[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}");
+    }
+
+    private ModelStatus toModelStatus(String key,
             JsonNode configValue,
             CredentialSummary credential,
             int configVersion) {
         String provider = text(configValue, "provider");
         String providerName = text(configValue, "providerName");
-        String baseUrl = text(configValue, "baseUrl");
+        String baseUrl = text(configValue, BASE_URL);
         String activeModel = text(configValue, "defaultModel");
         boolean isConfigured = credential.configured()
                 && DEEPSEEK_PROVIDER.equals(provider)
                 && DEEPSEEK_PROVIDER_NAME.equals(providerName)
-                && DEEPSEEK_BASE_URL.equals(baseUrl)
-                && ALLOWED_MODELS.contains(activeModel);
+                && validModel(key, baseUrl, activeModel);
         String lastTestStatus = text(configValue, "lastTestStatus");
         if (!StringUtils.hasText(lastTestStatus)) {
             lastTestStatus = NOT_TESTED;
@@ -363,6 +403,7 @@ public class UserConfigServiceImpl implements UserConfigService {
      * @return 规范化且不含明文密钥的模型配置
      */
     private JsonNode normalizeModelConfig(
+            String key,
             JsonNode submitted,
             UpdateUserConfigRequest request) {
         boolean isClearRequested = Boolean.TRUE.equals(request.clearApiKey());
@@ -380,12 +421,43 @@ public class UserConfigServiceImpl implements UserConfigService {
         if (!StringUtils.hasText(model)) {
             model = DEFAULT_MODEL;
         }
-        if (!ALLOWED_MODELS.contains(model)) {
-            throw badRequest("defaultModel 只允许 deepseek-v4-flash 或 deepseek-v4-pro");
+        if (MODEL_ROLE_KEYS.contains(key)) {
+            String endpoint = submitted.path(BASE_URL).asText(DEEPSEEK_BASE_URL);
+            if (!trustedRoleEndpoints.contains(endpoint) || !endpoint.startsWith(HTTPS_PREFIX)) {
+                throw badRequest("角色端点不在受信 HTTPS 端点列表中");
+            }
+            if (submitted.has(USE_DEFAULT) && !submitted.get(USE_DEFAULT).isBoolean()) {
+                throw badRequest("useDefault 必须是布尔值");
+            }
+            if (submitted.has(USE_DEFAULT_KEY) && !submitted.get(USE_DEFAULT_KEY).isBoolean()) {
+                throw badRequest("useDefaultKey 必须是布尔值");
+            }
+            boolean editingSecret = request.apiKey() != null || request.clearApiKey() != null;
+            boolean canShareKey = DEEPSEEK_BASE_URL.equals(endpoint) && !editingSecret;
+            if (submitted.path(USE_DEFAULT_KEY).asBoolean() && !canShareKey) {
+                throw badRequest("复用默认凭据仅适用于官方端点，且不能同时修改独立凭据");
+            }
+            if (submitted.has(THINKING) && !submitted.get(THINKING).isBoolean()) {
+                throw badRequest("thinkingEnabled 必须是布尔值");
+            }
+            if (submitted.path(THINKING).asBoolean() && !reasoningRole(key)) {
+                throw badRequest("当前角色只支持直接输出");
+            }
+            if (submitted.has(EFFORT)) {
+                String effort = submitted.get(EFFORT).asText("");
+                if (!reasoningRole(key) || !EFFORT_LEVELS.contains(effort)) {
+                    throw badRequest("思考角色的 reasoningEffort 只允许 low、high 或 max");
+                }
+            }
+            normalized.put(BASE_URL, endpoint);
+        } else {
+            normalized.put(BASE_URL, DEEPSEEK_BASE_URL);
+        }
+        if (!validModel(key, normalized.path(BASE_URL).asText(), model)) {
+            throw badRequest("当前端点不支持指定的 defaultModel");
         }
         normalized.put("provider", DEEPSEEK_PROVIDER);
         normalized.put("providerName", DEEPSEEK_PROVIDER_NAME);
-        normalized.put("baseUrl", DEEPSEEK_BASE_URL);
         normalized.put("defaultModel", model);
         normalized.put("lastTestStatus", NOT_TESTED);
         return normalized;
@@ -410,14 +482,14 @@ public class UserConfigServiceImpl implements UserConfigService {
     }
 
     private void applyCredentialOperation(String key, UpdateUserConfigRequest request) {
-        if (!MODEL_CONFIG_KEY.equals(key)) {
+        if (!isModelKey(key)) {
             return;
         }
         try {
             if (Boolean.TRUE.equals(request.clearApiKey())) {
-                credentialService.clear(modelCredentialIdentity());
+                credentialService.clear(modelCredentialIdentity(key));
             } else if (StringUtils.hasText(request.apiKey())) {
-                credentialService.store(modelCredentialIdentity(), request.apiKey().trim());
+                credentialService.store(modelCredentialIdentity(key), request.apiKey().trim());
             }
         } catch (CredentialStateConflictException exception) {
             throw versionConflict(exception);
@@ -426,19 +498,30 @@ public class UserConfigServiceImpl implements UserConfigService {
         }
     }
 
-    private LlmProviderRuntimeConfig runtimeConfig(JsonNode configValue) {
+    private LlmProviderRuntimeConfig runtimeConfig(String key, JsonNode configValue) {
         return new LlmProviderRuntimeConfig(
                 text(configValue, "provider"),
-                text(configValue, "baseUrl"),
-                credentialService.requirePlaintext(modelCredentialIdentity()),
-                text(configValue, "defaultModel"));
+                text(configValue, BASE_URL),
+                credentialService.requirePlaintext(readCredential(key, configValue)),
+                text(configValue, "defaultModel"),
+                MODEL_ROLE_KEYS.contains(key) ? configValue.path(THINKING).asBoolean(false) : null,
+                ModelTaskRole.EMBEDDING.configKey().equals(key),
+                MODEL_ROLE_KEYS.contains(key) ? text(configValue, EFFORT) : null);
     }
 
-    private CredentialIdentity modelCredentialIdentity() {
+    private CredentialIdentity readCredential(String key, JsonNode value) {
+        if (MODEL_ROLE_KEYS.contains(key) && DEEPSEEK_BASE_URL.equals(text(value, BASE_URL))
+                && value.path(USE_DEFAULT_KEY).asBoolean(false)) {
+            return modelCredentialIdentity(MODEL_CONFIG_KEY);
+        }
+        return modelCredentialIdentity(key);
+    }
+
+    private CredentialIdentity modelCredentialIdentity(String key) {
         return new CredentialIdentity(
                 LOCAL_USER,
                 DEEPSEEK_PROVIDER,
-                API_KEY_CREDENTIAL_TYPE);
+                MODEL_CONFIG_KEY.equals(key) ? API_KEY_CREDENTIAL_TYPE : key);
     }
 
     private LocalDateTime parseDateTime(String value) {
@@ -508,9 +591,17 @@ public class UserConfigServiceImpl implements UserConfigService {
      * @param configKey 原始配置键
      * @return 合法配置键
      */
+    private boolean allowedConfigKey(String key) {
+        return ALLOWED_CONFIG_KEYS.contains(key) || MODEL_ROLE_KEYS.contains(key);
+    }
+
+    private boolean isModelKey(String key) {
+        return MODEL_CONFIG_KEY.equals(key) || MODEL_ROLE_KEYS.contains(key);
+    }
+
     private String allowedKey(String configKey) {
         String key = configKey == null ? null : configKey.trim();
-        if (!ALLOWED_CONFIG_KEYS.contains(key)) {
+        if (key == null || !allowedConfigKey(key)) {
             throw badRequest("configKey 不在允许范围内");
         }
         return key;

@@ -29,6 +29,7 @@ import com.dugnan.moqi.llm.LlmProviderError;
 import com.dugnan.moqi.llm.LlmProviderException;
 import com.dugnan.moqi.llm.LlmProviderFactory;
 import com.dugnan.moqi.llm.LlmProviderRuntimeConfig;
+import com.dugnan.moqi.llm.ModelTaskRole;
 
 /**
  * @author dgn
@@ -55,7 +56,7 @@ class ChapterCapacityAssessmentWorkflowDefinitionTest {
         LlmExecutionConfig config = new LlmExecutionConfig(
                 new LlmProviderRuntimeConfig("fake", "http://fake", "secret", "model"),
                 new LlmExecutionConfigDescriptor("fake", "model", 1, 1));
-        when(userConfigService.requireAvailableExecutionConfig()).thenReturn(config);
+        when(userConfigService.requireAvailableExecutionConfig(ModelTaskRole.PLANNING_REASONING)).thenReturn(config);
         when(providerFactory.createObserved(any(), any())).thenReturn(provider);
         when(service.inputFingerprint(8L)).thenReturn("input-hash");
     }

@@ -35,6 +35,7 @@ import com.dugnan.moqi.llm.LlmProviderRuntimeConfig;
 import com.dugnan.moqi.llm.LlmRequest;
 import com.dugnan.moqi.llm.LlmResponse;
 import com.dugnan.moqi.llm.LlmResponseMetadata;
+import com.dugnan.moqi.llm.ModelTaskRole;
 import com.dugnan.moqi.planning.entity.ChapterPlanVersionEntity;
 import com.dugnan.moqi.planning.entity.ScenePlanVersionEntity;
 import com.dugnan.moqi.planning.mapper.ChapterPlanVersionMapper;
@@ -88,7 +89,7 @@ class ScenePlanWorkflowDefinitionTest {
         LlmExecutionConfig executionConfig = new LlmExecutionConfig(
                 new LlmProviderRuntimeConfig("deepseek", "https://example.invalid", "test-key", "test-model"),
                 new LlmExecutionConfigDescriptor("deepseek", "test-model", 1, 1));
-        when(userConfigService.requireAvailableExecutionConfig()).thenReturn(executionConfig);
+        when(userConfigService.requireAvailableExecutionConfig(ModelTaskRole.PLANNING_REASONING)).thenReturn(executionConfig);
         when(providerFactory.createObserved(eq(executionConfig), any(LlmCallContext.class))).thenReturn(provider);
         when(snapshotQueryPort.load(701L)).thenReturn(new StoryContextSnapshot(701L, "scene", 11L, 21L, null,
                 com.dugnan.moqi.context.StoryContextProfile.SCENE_PLANNING, 2, 1L, 16384, 4096, 12288, 32,
