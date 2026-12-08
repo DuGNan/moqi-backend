@@ -14,17 +14,23 @@ final class ObservedLlmStreamCall implements LlmStreamCall {
     private final Long callId;
     private final long started;
     private final LlmCallObservationService observationService;
+    private final LlmEvalOutput output;
+    private final String apiKey;
     private final AtomicBoolean recorded = new AtomicBoolean();
 
     ObservedLlmStreamCall(
             LlmStreamCall delegate,
             Long callId,
             long started,
-            LlmCallObservationService observationService) {
+            LlmCallObservationService observationService,
+            LlmEvalOutput output,
+            String apiKey) {
         this.delegate = delegate;
         this.callId = callId;
         this.started = started;
         this.observationService = observationService;
+        this.output = output;
+        this.apiKey = apiKey;
     }
 
     @Override
@@ -67,6 +73,7 @@ final class ObservedLlmStreamCall implements LlmStreamCall {
                     callId,
                     result,
                     Duration.ofNanos(System.nanoTime() - started).toMillis());
+            persistOutput();
         }
     }
 
@@ -76,6 +83,13 @@ final class ObservedLlmStreamCall implements LlmStreamCall {
                     callId,
                     exception,
                     Duration.ofNanos(System.nanoTime() - started).toMillis());
+            persistOutput();
+        }
+    }
+
+    private void persistOutput() {
+        if (output != null) {
+            observationService.recordEvalOutput(callId, output, apiKey);
         }
     }
 

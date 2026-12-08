@@ -289,6 +289,7 @@ def main():
     for arg in ("suite","run","output"):
         parser.add_argument("--"+arg,type=Path,required=True)
     parser.add_argument("--annotations",type=Path)
+    parser.add_argument("--trace-index", type=Path, help="report raw/final evidence coverage for this same run")
     parser.add_argument("--baseline-report",type=Path,help="compare this candidate to a previously scored arm")
     parser.add_argument("--baseline-mapping",type=Path)
     parser.add_argument("--mapping",type=Path)
@@ -303,6 +304,20 @@ def main():
     import hashlib
     if hashlib.sha256(args.suite.read_bytes()).hexdigest() != report["manifest"]["suiteSha256"]:
         parser.error("suite SHA differs from the run manifest")
+    if args.trace_index:
+        trace = read(args.trace_index)
+        if trace.get("manifest") != report["manifest"]:
+            parser.error("trace index belongs to a different run")
+        pairs = trace.get("outputPairsByProbe", {})
+        if set(pairs) != {record["probe"] for record in raw}:
+            parser.error("trace index and run have different probes")
+        report["outputEvidence"] = {
+            "completeProbeCount": sum(bool(rows) and all(
+                v.get("callId") and v.get("rawStatus") == v.get("finalStatus") == "observed"
+                for v in rows) for rows in pairs.values()),
+            "probeCount": len(pairs),
+            "byProbe": pairs
+        }
     if args.baseline_report:
         if not args.mapping or not args.baseline_mapping:
             parser.error("A/B comparison requires both frozen mappings")

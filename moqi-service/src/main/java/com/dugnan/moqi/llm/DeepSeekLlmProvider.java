@@ -101,6 +101,11 @@ public class DeepSeekLlmProvider implements LlmProvider {
 
     @Override
     public LlmResponse generate(LlmRequest request) {
+        return generate(request, content -> { });
+    }
+
+    @Override
+    public LlmResponse generate(LlmRequest request, Consumer<String> rawOutput) {
         try {
             ResponseEntity<ChatCompletion> response =
                     restClient.post()
@@ -120,6 +125,7 @@ public class DeepSeekLlmProvider implements LlmProvider {
                 throw new LlmProviderException(LlmProviderError.INVALID_RESPONSE);
             }
             String content = choice.message().content();
+            rawOutput.accept(content);
             JsonNode structuredContent = structuredContent(request, content);
             return new LlmResponse(
                     content,

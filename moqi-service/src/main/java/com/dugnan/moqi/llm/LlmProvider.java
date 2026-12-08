@@ -18,6 +18,21 @@ public interface LlmProvider {
     LlmResponse generate(LlmRequest request);
 
     /**
+     * 将业务正文送给诊断消费者。支持结构化响应的实现应在解析前调用消费者。
+     *
+     * @param request 模型请求
+     * @param rawOutput 诊断正文消费者
+     * @return 模型回复
+     */
+    default LlmResponse generate(LlmRequest request, Consumer<String> rawOutput) {
+        LlmResponse response = generate(request);
+        if (response != null) {
+            rawOutput.accept(response.content());
+        }
+        return response;
+    }
+
+    /**
      * 流式生成模型回复。
      *
      * @param request 模型请求
