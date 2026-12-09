@@ -347,7 +347,10 @@ class DeepSeekLlmProviderTest {
         var config = new LlmProviderRuntimeConfig("deepseek", baseUrl(), TEST_API_KEY, MODEL, true, false, "low");
         assertThatThrownBy(() -> new DeepSeekLlmProvider(config).generate(request(128)))
                 .isInstanceOfSatisfying(LlmProviderException.class,
-                        error -> assertThat(error.metadata().reasoningTokens()).isEqualTo(3));
+                        error -> {
+                            assertThat(error).isInstanceOf(LlmProviderException.EmptyCompletionException.class);
+                            assertThat(error.metadata().reasoningTokens()).isEqualTo(3);
+                        });
         assertThat(sent.get().path("reasoning_effort").asText()).isEqualTo("low");
     }
 

@@ -26,6 +26,7 @@ import com.dugnan.moqi.llm.LlmExecutionConfig;
 import com.dugnan.moqi.llm.LlmMessage;
 import com.dugnan.moqi.llm.LlmOptions;
 import com.dugnan.moqi.llm.LlmProvider;
+import com.dugnan.moqi.llm.LlmProviderException;
 import com.dugnan.moqi.llm.LlmProviderFactory;
 import com.dugnan.moqi.llm.LlmRequest;
 import com.dugnan.moqi.llm.LlmResponse;
@@ -191,7 +192,7 @@ public class GenerationEvaluationWorkflowDefinition implements AgentWorkflowDefi
                     observedCallContext(reportId, context, SEMANTIC_EVALUATE, "evaluation")
                     .promptTemplateVersion(GenerationEvaluationServiceImpl.EVALUATOR_VERSION)
                     .sourceFingerprint(evaluationService.sourceFingerprint(reportId)).build());
-            LlmResponse response = provider.generate(new LlmRequest(List.of(
+            LlmRequest request = new LlmRequest(List.of(
                     new LlmMessage(LlmRole.SYSTEM, """
                             你是只读的整章质量评价器，不得修改、续写或确认正文，也不得输出隐藏推理。
                             仅输出 JSON 对象 {"findings":[]}。每条 finding 必须包含 issueKey、category、severity、
@@ -209,7 +210,8 @@ public class GenerationEvaluationWorkflowDefinition implements AgentWorkflowDefi
                             """),
                     new LlmMessage(LlmRole.USER, source)),
                     new LlmOptions(config.thinkingEnabled() ? THINKING_OUTPUT_TOKENS : DIRECT_OUTPUT_TOKENS,
-                            null, List.of(), LlmResponseFormat.JSON_OBJECT)));
+                            null, List.of(), LlmResponseFormat.JSON_OBJECT));
+            LlmResponse response = generateEvaluation(provider, request);
             evaluationService.recordModelCall(reportId,
                     response == null || response.metadata() == null ? null : response.metadata().modelCallId());
             JsonNode content = response == null ? null : response.structuredContent();
@@ -220,6 +222,14 @@ public class GenerationEvaluationWorkflowDefinition implements AgentWorkflowDefi
             throw exception;
         } catch (Exception exception) {
             throw new IllegalStateException("正文语义评价 Provider 调用失败", exception);
+        }
+    }
+
+    private LlmResponse generateEvaluation(LlmProvider provider, LlmRequest request) {
+        try {
+            return provider.generate(request);
+        } catch (LlmProviderException.EmptyCompletionException exception) {
+            return provider.generate(request);
         }
     }
 

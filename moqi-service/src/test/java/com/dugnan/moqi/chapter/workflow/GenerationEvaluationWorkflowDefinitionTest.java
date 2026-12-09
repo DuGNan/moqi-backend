@@ -21,6 +21,7 @@ import com.dugnan.moqi.config.service.UserConfigService;
 import com.dugnan.moqi.llm.LlmCallContext;
 import com.dugnan.moqi.llm.LlmExecutionConfig;
 import com.dugnan.moqi.llm.LlmProvider;
+import com.dugnan.moqi.llm.LlmProviderException;
 import com.dugnan.moqi.llm.LlmProviderFactory;
 import com.dugnan.moqi.llm.LlmRequest;
 import com.dugnan.moqi.llm.LlmResponse;
@@ -270,6 +271,30 @@ class GenerationEvaluationWorkflowDefinitionTest {
                 "评价输出字段 findings[0].evidenceRange 不符合安全契约，候选保持不可采纳");
     }
 
+    @Test
+    void recoversFromOneEmptyCompletionWithTheSameRequest() throws Exception {
+        Harness harness = harness("{}", "{\"findings\":[]}");
+        LlmResponse valid = new LlmResponse(null, new ObjectMapper().readTree("{\"findings\":[]}"), null);
+        when(harness.provider().generate(any())).thenThrow(new LlmProviderException.EmptyCompletionException(null))
+                .thenReturn(valid);
+
+        assertThat(harness.workflow().execute("semantic_evaluate", context()).nextStepKey()).isEqualTo("finalize");
+        ArgumentCaptor<LlmRequest> requests = ArgumentCaptor.forClass(LlmRequest.class);
+        verify(harness.provider(), org.mockito.Mockito.times(2)).generate(requests.capture());
+        assertThat(requests.getAllValues().get(1)).isSameAs(requests.getAllValues().get(0));
+    }
+
+    @Test
+    void repeatedEmptyCompletionStillFails() throws Exception {
+        Harness harness = harness("{}", "{\"findings\":[]}");
+        when(harness.provider().generate(any())).thenThrow(new LlmProviderException.EmptyCompletionException(null));
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> harness.workflow().execute("semantic_evaluate", context()))
+                .isInstanceOf(LlmProviderException.EmptyCompletionException.class);
+        verify(harness.provider(), org.mockito.Mockito.times(2)).generate(any());
+        verify(harness.service(), org.mockito.Mockito.never()).validateSemanticFindings(any(), any());
+    }
+
     private Harness harness(String source, String output) throws Exception {
         ObjectMapper objectMapper = new ObjectMapper();
         GenerationEvaluationServiceImpl service = mock(GenerationEvaluationServiceImpl.class);
@@ -281,7 +306,7 @@ class GenerationEvaluationWorkflowDefinitionTest {
         when(service.semanticSource(9L)).thenReturn(source);
         when(provider.generate(any())).thenReturn(new LlmResponse(null, objectMapper.readTree(output), null));
         return new Harness(new GenerationEvaluationWorkflowDefinition(service, providerFactory,
-                userConfigService, objectMapper), service, providerFactory);
+                userConfigService, objectMapper), service, providerFactory, provider);
     }
 
     private AgentStepExecutionContext context() {
@@ -300,6 +325,6 @@ class GenerationEvaluationWorkflowDefinitionTest {
     private record Harness(
             GenerationEvaluationWorkflowDefinition workflow,
             GenerationEvaluationServiceImpl service,
-            LlmProviderFactory providerFactory) {
+            LlmProviderFactory providerFactory, LlmProvider provider) {
     }
 }
