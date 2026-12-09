@@ -13,6 +13,8 @@ import com.dugnan.moqi.common.entity.BaseEntity;
 @Data
 @TableName("bounded_chapter_revisions")
 public class BoundedChapterRevisionEntity extends BaseEntity {
+    public static final String AUTO_REFLECTION = "auto_reflection";
+
     private Long workId;
     private Long chapterId;
     private Long sourceGenerationId;
@@ -22,6 +24,9 @@ public class BoundedChapterRevisionEntity extends BaseEntity {
     private Long aiTaskId;
     private Long agentRunId;
     private String idempotencyKey;
+    private String triggerMode;
+    private String initialContent;
+    private String revisedContent;
     private String revisionStatus;
     private String stopReason;
     private String findingKeysJson;

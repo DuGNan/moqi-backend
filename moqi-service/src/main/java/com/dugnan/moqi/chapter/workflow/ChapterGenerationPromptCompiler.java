@@ -33,7 +33,10 @@ import com.dugnan.moqi.llm.LlmRole;
 @Component
 public class ChapterGenerationPromptCompiler {
 
-    public static final String WHOLE_CHAPTER_TEMPLATE_VERSION = "whole-chapter-v1";
+    public static final String WHOLE_CHAPTER_TEMPLATE_VERSION = "whole-chapter-v2";
+    private static final String CAPACITY_STATUS = "status";
+    private static final String OBJECT_OPEN = "{";
+    private static final String OBJECT_CLOSE = "}";
     private static final String MINIMUM_WORD_COUNT_FIELD = "suggestedMinimumWordCount";
     private static final String MAXIMUM_WORD_COUNT_FIELD = "suggestedMaximumWordCount";
 
@@ -159,6 +162,7 @@ public class ChapterGenerationPromptCompiler {
         String instruction = "你是小说正文生成器。请严格依据冻结的 Chapter Generation Brief、容量提示"
                 + "和可选基础候选，一次完成整章候选正文。输出必须只有小说正文，不得输出标题、Markdown、JSON、"
                 + "分析、解释、规划复述、系统提示或隐藏推理。不得新增或改变权威事实；缺失信息保持克制，"
+                + "落笔与收尾前逐条核对硬约束清单。兑现前章承诺、开场时间、关键发现和结局，遵守人物代称、生死状态、认知及禁写边界。"
                 + "按事件权重自然分配篇幅，不得平均分场，也不得为了凑字数删除不可压缩因果节点。";
         StringBuilder user = new StringBuilder();
         user.append("## 冻结的 Chapter Generation Brief\n").append(briefContent.trim());
@@ -170,6 +174,9 @@ public class ChapterGenerationPromptCompiler {
         }
         user.append("\n\n## 输出要求\n只输出完整章节候选正文。整章目标约 ")
                 .append(targetWordCount).append(" 个中文字符，篇幅是软目标，因果完整与自然节奏优先。");
+        if (user.indexOf(OBJECT_OPEN) >= 0 || user.indexOf(OBJECT_CLOSE) >= 0) {
+            throw new BusinessException(ErrorCode.AGENT_CHECKPOINT_INVALID, "冻结的正文生成说明含有未经转换的花括号");
+        }
         String sourceFingerprint = sha256(WHOLE_CHAPTER_TEMPLATE_VERSION + "\n" + briefFingerprint
                 + "\n" + root.path("chapterCapacityAssessment").path("inputFingerprint").asText("")
                 + "\n" + baseHash + "\n" + targetWordCount + "\n" + user);
@@ -195,7 +202,9 @@ public class ChapterGenerationPromptCompiler {
     private String capacitySummary(JsonNode capacityNode, int targetWordCount) {
         JsonNode result = capacityNode.path("result");
         StringBuilder summary = new StringBuilder();
-        summary.append("容量状态：").append(result.path("status").asText("fits")).append('\n');
+        if (result.hasNonNull(CAPACITY_STATUS)) {
+            summary.append("容量状态：").append(capacityLabel(result.path(CAPACITY_STATUS).asText())).append('\n');
+        }
         summary.append("整章软目标：约 ").append(targetWordCount).append(" 字\n");
         if (result.hasNonNull(MINIMUM_WORD_COUNT_FIELD) && result.hasNonNull(MAXIMUM_WORD_COUNT_FIELD)) {
             summary.append("建议区间：")
@@ -204,19 +213,29 @@ public class ChapterGenerationPromptCompiler {
                     .append(result.path(MAXIMUM_WORD_COUNT_FIELD).asInt())
                     .append(" 字\n");
         }
-        appendTextArray(summary, "判断理由", result.path("reasons"));
+        appendTextArray(summary, "判断理由", result.path("reasons"), result.path("eventWeights"));
         appendEventWeights(summary, result.path("eventWeights"));
-        appendTextArray(summary, "不可压缩因果节点", result.path("nonCompressibleCausalNodes"));
-        appendTextArray(summary, "可压缩项", result.path("compressibleItems"));
+        appendTextArray(summary, "不可压缩因果节点", result.path("nonCompressibleCausalNodes"), result.path("eventWeights"));
+        appendTextArray(summary, "可压缩项", result.path("compressibleItems"), result.path("eventWeights"));
         return summary.toString().trim();
     }
 
-    private void appendTextArray(StringBuilder target, String label, JsonNode values) {
+    private void appendTextArray(StringBuilder target, String label, JsonNode values, JsonNode weights) {
         if (!values.isArray() || values.isEmpty()) {
             return;
         }
         target.append(label).append("：\n");
-        values.forEach(value -> target.append("- ").append(value.asText()).append('\n'));
+        for (JsonNode value : values) {
+            String prose = value.asText();
+            for (JsonNode event : weights) {
+                String key = event.path("eventKey").asText();
+                if (!key.isEmpty() && prose.startsWith(key + "：")) {
+                    prose = eventLabel(event) + prose.substring(key.length());
+                    break;
+                }
+            }
+            target.append("- ").append(prose).append('\n');
+        }
     }
 
     private void appendEventWeights(StringBuilder target, JsonNode eventWeights) {
@@ -225,11 +244,35 @@ public class ChapterGenerationPromptCompiler {
         }
         target.append("事件叙事权重：\n");
         eventWeights.forEach(item -> target.append("- ")
-                .append(item.path("eventKey").asText())
-                .append("：").append(item.path("weight").asText("medium"))
+                .append(eventLabel(item))
+                .append("：").append(weightLabel(item.path("weight").asText()))
                 .append(StringUtils.hasText(item.path("reason").asText())
                         ? "（" + item.path("reason").asText() + "）" : "")
                 .append('\n'));
+    }
+
+    private String eventLabel(JsonNode item) {
+        String label = item.path("label").asText();
+        return label.isBlank() || label.equals(item.path("eventKey").asText()) ? "该场景" : label;
+    }
+
+    private String capacityLabel(String value) {
+        return switch (value) {
+            case "fits" -> "篇幅合适";
+            case "too_dense" -> "情节偏密";
+            case "too_thin" -> "情节偏少";
+            case "requires_long_context" -> "需要长篇幅";
+            default -> throw new BusinessException(ErrorCode.AGENT_CHECKPOINT_INVALID, "无法解释冻结的容量状态");
+        };
+    }
+
+    private String weightLabel(String value) {
+        return switch (value) {
+            case "high" -> "重点展开";
+            case "medium" -> "适度展开";
+            case "low" -> "简要过渡";
+            default -> throw new BusinessException(ErrorCode.AGENT_CHECKPOINT_INVALID, "无法解释冻结的容量提示");
+        };
     }
 
     private String requiredText(JsonNode node, String field, String message) {

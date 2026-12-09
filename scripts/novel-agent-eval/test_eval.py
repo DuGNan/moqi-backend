@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 from run import audit_state, discussion, freeze_generation_evidence, linked_calls
 from prepare import FixtureDatabase, require_same_world
-from trace import exact_mentions, frozen_ranking, output_pair
+from trace import bounded_revision_trace, evaluation_traces, exact_mentions, frozen_ranking, output_pair
 from score import aggregate, check_isolation, claims_count, evidence_score, score
 
 
@@ -169,6 +169,23 @@ class EvidenceTest(unittest.TestCase):
         self.assertIn("N05.1:review timeBoundKnowledge",result["pending"])
         failed = score(suite,r,{"N05.1":{"taskPassed":True,"caseChecks":{"timeBoundKnowledge":False}}})
         self.assertIn("N05.1:timeBoundKnowledge",failed["hardFailures"])
+
+    def test_failed_reflection_report_survives_missing_model_call(self):
+        db = Mock()
+        db.query.return_value = json.dumps({"reportId": 6, "callId": None, "reportModelCallId": None,
+                                           "reportStatus": "failed", "conclusion": "needs_human", "findings": None})
+        reports = evaluation_traces(db, {"generation": {"id": 3}}, {"workId": 7, "chapterId": 8}, True)
+        self.assertEqual("failed", reports[0]["finalReport"]["reportStatus"])
+        self.assertEqual("unobservable", reports[0]["rawOutput"]["status"])
+
+    def test_revision_trace_preserves_both_drafts_and_source_report(self):
+        db = Mock()
+        db.query.return_value = json.dumps({"revisionModelCallId": 19, "sourceReportId": 5,
+                                           "initialContent": "初稿", "revisedContent": "修补稿"})
+        result = bounded_revision_trace(db, 3, {"workId": 7, "chapterId": 8}, False)
+        self.assertEqual(("初稿", "修补稿", 5), (result["initialContent"], result["revisedContent"], result["sourceReportId"]))
+        self.assertEqual("unobservable", result["rawOutput"]["status"])
+        self.assertIn("b.chapter_id=8", db.query.call_args.args[0])
 
     def test_trace_only_highlights_literal_material_without_gold_or_rank(self):
         result = exact_mentions([{"content":"有字面原句。","authorityStatus":"candidate","sourceType":"CONVERSATION_TURN"}],

@@ -31,9 +31,47 @@ public record ChapterGenerationBrief(
         List<SourceRef> sourceRefs,
         String fingerprint,
         LocalDateTime compiledAt,
+        String content,
+        List<HardConstraint> hardConstraints) {
+
+    public ChapterGenerationBrief(
+        int schemaVersion,
+        String templateVersion,
+        Long workId,
+        String workTitle,
+        Long chapterId,
+        Integer chapterNo,
+        String chapterTitle,
+        String chapterPurpose,
+        String chapterGoal,
+        String coreConflict,
+        List<String> openingConditions,
+        List<String> readerKnowledge,
+        List<String> eventCausality,
+        List<String> stateChanges,
+        List<String> characterConstraints,
+        List<EntityExplanation> entityExplanations,
+        List<String> requiredEndingState,
+        List<String> creativeFreedom,
+        List<String> prohibitedInventions,
+        List<SourceRef> sourceRefs,
+        String fingerprint,
+        LocalDateTime compiledAt,
         String content) {
+        this(schemaVersion, templateVersion, workId, workTitle, chapterId, chapterNo, chapterTitle, chapterPurpose,
+                chapterGoal, coreConflict, openingConditions, readerKnowledge, eventCausality,
+                stateChanges, characterConstraints, entityExplanations, requiredEndingState,
+                creativeFreedom, prohibitedInventions, sourceRefs, fingerprint, compiledAt, content,
+                List.of());
+    }
+
+    /** 冻结的单条硬约束及其来源。 */
+    public record HardConstraint(String constraintKey, String category, String categoryLabel,
+            String requirement, String sourceSummary) {
+    }
 
     public ChapterGenerationBrief {
+        hardConstraints = hardConstraints == null ? List.of() : List.copyOf(hardConstraints);
         openingConditions = copy(openingConditions);
         readerKnowledge = copy(readerKnowledge);
         eventCausality = copy(eventCausality);

@@ -181,6 +181,13 @@ public class GenerationEvaluationWorkflowDefinition implements AgentWorkflowDefi
         throw new IllegalArgumentException("Agent Run 缺少 reportId");
     }
 
+    void evaluateReflection(Long reportId, AgentStepExecutionContext context) {
+        evaluationService.markRunning(reportId);
+        List<EvaluationFinding> findings = new ArrayList<>(evaluationService.deterministicFindings(reportId));
+        findings.addAll(evaluate(reportId, context).findings());
+        evaluationService.complete(reportId, findings);
+    }
+
     private EvaluationBatch evaluate(Long reportId, AgentStepExecutionContext context) {
         return evaluateSource(reportId, context, evaluationService.semanticSource(reportId));
     }
@@ -205,6 +212,13 @@ public class GenerationEvaluationWorkflowDefinition implements AgentWorkflowDefi
                             severity 只能是 blocking、warning、info；可空字段也必须显式输出并使用 null，不得省略字段。
                             逻辑、事实、连续性、视角越权、必需事件遗漏可阻塞；低置信或审美意见只能是 warning，
                             来源冲突、需要修改规划或权威设定的问题必须 blocksAcceptance=true 且 suitableForAutoRevision=false。
+                            先逐条核对 hardConstraints 中的硬约束。遗漏关键发现或结局记为 hard_constraint_omission；
+                            evidenceRange 必须摘录本应承载该事件的正文原句（如结尾段，不超过180字），不可留空或杜撰。
+                            violatedSource 填写具体约束。代称或生死错误记为 entity_pronoun_or_life，禁写越界为 prohibition_violated，
+                            把怀疑写成证实为 epistemic_boundary，违背前章承诺或时间为 commitment_or_time_mismatch。
+                            确定的遗漏或违背记为 blocking，允许局部修复时开启自动修订，明确证据可给出至少0.85的置信度。
+                            来源互相矛盾标为 source_conflict，需要改动规划标为 planning_change，均须阻塞并关闭自动修订。
+                            纯文风喜好只给 warning，不阻塞也不自动修订。
                             重点检查开场承接、重复事件、完整因果、人物主动性、时空路线、伤势/道具/设备状态、
                             信息获得顺序、敌方行动合理性、专名首次介绍、伪技术解释、事件压缩、描写/对话有效性和结尾兑现。
                             """),
@@ -379,8 +393,13 @@ public class GenerationEvaluationWorkflowDefinition implements AgentWorkflowDefi
     private void normalizeAutoRevisionFlag(ObjectNode finding, String base, List<String> normalizedPaths) {
         JsonNode blocksAcceptance = finding.get(BLOCKS_ACCEPTANCE_FIELD);
         JsonNode autoRevision = finding.get(AUTO_REVISION_FIELD);
-        if (blocksAcceptance != null && blocksAcceptance.isBoolean() && !blocksAcceptance.booleanValue()
-                && autoRevision != null && autoRevision.isBoolean() && autoRevision.booleanValue()) {
+        boolean humanCategory = Set.of("source_conflict", "planning_change", "authority_change")
+                .contains(finding.path(CATEGORY_FIELD).asText());
+        if (humanCategory && !blocksAcceptance.asBoolean()) {
+            throw new EvaluationOutputException("inconsistent_value", base + "." + BLOCKS_ACCEPTANCE_FIELD);
+        }
+        boolean disableRevision = humanCategory || (blocksAcceptance.isBoolean() && !blocksAcceptance.booleanValue());
+        if (disableRevision && autoRevision.isBoolean() && autoRevision.booleanValue()) {
             finding.put(AUTO_REVISION_FIELD, false);
             normalizedPaths.add(base + "." + AUTO_REVISION_FIELD);
         }

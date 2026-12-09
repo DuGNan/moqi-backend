@@ -54,7 +54,7 @@ class GenerationEvaluationServiceImplTest {
 
         assertThat(report.getContextSnapshotId()).isEqualTo(31L);
         assertThat(report.getSourceSnapshotJson())
-                .contains("\"assetSourceSnapshotId\":21")
+                .contains("\"hardConstraints\":[]", "\"assetSourceSnapshotId\":21")
                 .contains("\"contextSnapshotId\":31");
         verify(fixture.contextSnapshotMapper, never()).selectById(21L);
     }
@@ -760,6 +760,7 @@ class GenerationEvaluationServiceImplTest {
                 source.put("generationContentHash", hash(generationContent));
                 source.put("generationContent", generationContent);
                 source.put("basisSnapshot", new ObjectMapper().readTree("{}"));
+                source.put("hardConstraints", List.of());
                 source.put("sceneId", 7L);
                 source.put("sceneContentHash", "scene-hash");
                 source.put("sceneContent", sceneContent);
@@ -784,6 +785,7 @@ class GenerationEvaluationServiceImplTest {
                 source.put("generationContentHash", hash(generationContent));
                 source.put("generationContent", generationContent);
                 source.put("basisSnapshot", new ObjectMapper().readTree("{}"));
+                source.put("hardConstraints", List.of());
                 source.put("sceneId", null);
                 source.put("sceneContentHash", null);
                 source.put("sceneContent", null);

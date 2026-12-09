@@ -20,7 +20,7 @@ import com.dugnan.moqi.planning.PlanningModels.ScenePlanView;
 public class ChapterGenerationBriefCompiler {
 
     public static final int SCHEMA_VERSION = 1;
-    public static final String TEMPLATE_VERSION = "chapter-generation-brief-v2-entity-cards";
+    public static final String TEMPLATE_VERSION = "chapter-generation-brief-v3-hard-constraints";
 
     private final ChapterGenerationBriefFingerprint fingerprint;
     private final ChapterGenerationBriefRenderer renderer;
@@ -52,7 +52,7 @@ public class ChapterGenerationBriefCompiler {
                 source.outline().chapterGoal(), source.outline().coreConflict(), openingConditions,
                 readerKnowledge, eventCausality, stateChanges, characterConstraints,
                 source.entityExplanations(), requiredEndingState, creativeFreedom, prohibitedInventions,
-                source.sourceRefs(), inputFingerprint, compiledAt, null);
+                source.sourceRefs(), inputFingerprint, compiledAt, null, HardConstraintChecklist.extract(source, requiredEndingState));
         return new ChapterGenerationBrief(
                 structured.schemaVersion(), structured.templateVersion(), structured.workId(), structured.workTitle(),
                 structured.chapterId(), structured.chapterNo(), structured.chapterTitle(), structured.chapterPurpose(),
@@ -60,7 +60,7 @@ public class ChapterGenerationBriefCompiler {
                 structured.readerKnowledge(), structured.eventCausality(), structured.stateChanges(),
                 structured.characterConstraints(), structured.entityExplanations(), structured.requiredEndingState(),
                 structured.creativeFreedom(), structured.prohibitedInventions(), structured.sourceRefs(),
-                structured.fingerprint(), structured.compiledAt(), renderer.render(structured));
+                structured.fingerprint(), structured.compiledAt(), renderer.render(structured), structured.hardConstraints());
     }
 
     private List<String> openingConditions(ChapterGenerationBriefSource source) {

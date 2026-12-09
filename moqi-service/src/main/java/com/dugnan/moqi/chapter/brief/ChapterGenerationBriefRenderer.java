@@ -24,6 +24,9 @@ public class ChapterGenerationBriefRenderer {
         line(text, "章节作用", brief.chapterPurpose());
         line(text, "章节目标", brief.chapterGoal());
         line(text, "核心冲突", brief.coreConflict());
+        section(text, "## P0｜硬约束核对清单（必须逐条兑现，不得遗漏或违背）", brief.hardConstraints().stream()
+                .map(item -> "【" + item.categoryLabel() + "】" + item.requirement() + "（依据：" + item.sourceSummary() + "）")
+                .toList());
         section(text, "## P0｜开场条件", brief.openingConditions());
         section(text, "## P0｜读者必须知道", brief.readerKnowledge());
         section(text, "## P0｜事件因果与推进", brief.eventCausality());

@@ -30,7 +30,31 @@ public final class SceneGenerationModels {
             String targetObjectId,
             Integer expectedVersion,
             String expectedContentHash,
+            String referenceObjectId,
+            Boolean autoReflectionEnabled) {
+
+        public CreateSceneGenerationRequest(
+            Integer scenePlanNo,
+            String selectionMode,
+            String fromSceneKey,
+            List<String> sceneKeys,
+            Long baseGenerationId,
+            String idempotencyKey,
+            String lengthPreset,
+            Integer customWordCount,
+            Double temperature,
+            Long capacityAssessmentId,
+            String capacityDecision,
+            Boolean includeCurrentContent,
+            String resultMode,
+            String targetObjectId,
+            Integer expectedVersion,
+            String expectedContentHash,
             String referenceObjectId) {
+            this(scenePlanNo, selectionMode, fromSceneKey, sceneKeys, baseGenerationId, idempotencyKey, lengthPreset,
+                    customWordCount, temperature, capacityAssessmentId, capacityDecision, includeCurrentContent,
+                    resultMode, targetObjectId, expectedVersion, expectedContentHash, referenceObjectId, null);
+        }
 
         public CreateSceneGenerationRequest {
             sceneKeys = sceneKeys == null ? List.of() : List.copyOf(sceneKeys);

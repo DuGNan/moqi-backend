@@ -200,7 +200,7 @@ class SceneGenerationServiceImplTest {
         assertThat(generation.getValue().getCustomWordCount()).isNull();
         assertThat(generation.getValue().getContentAssemblyMode()).isEqualTo("whole_chapter_once");
         assertThat(generation.getValue().getCohesionStatus()).isEqualTo("not_applicable");
-        assertThat(generation.getValue().getGenerationTemplateVersion()).isEqualTo("whole-chapter-v1");
+        assertThat(generation.getValue().getGenerationTemplateVersion()).isEqualTo("whole-chapter-v2");
         assertThat(generation.getValue().getBasisSnapshotJson())
                 .contains("chapterGenerationBrief", "chapter-generation-brief-v1", "fingerprint",
                         "chapterCapacityAssessment", "capacity-hash", "currentProseBasis",

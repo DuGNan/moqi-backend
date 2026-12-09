@@ -36,13 +36,17 @@ public class SceneNovelGenerationWorkflowDefinition implements AgentWorkflowDefi
     private final ChapterGenerationModelInvoker modelInvoker;
     private final ChapterGenerationCompletionHandler completionHandler;
 
+    private final ChapterGenerationReflectionCoordinator reflection;
+
     public SceneNovelGenerationWorkflowDefinition(
             ChapterGenerationStateStore stateStore,
             ChapterGenerationStepPlanner stepPlanner,
             ChapterGenerationLengthPolicy lengthPolicy,
             ChapterGenerationPromptCompiler promptCompiler,
             ChapterGenerationModelInvoker modelInvoker,
-            ChapterGenerationCompletionHandler completionHandler) {
+            ChapterGenerationCompletionHandler completionHandler,
+            ChapterGenerationReflectionCoordinator reflection) {
+        this.reflection = reflection;
         this.stateStore = stateStore;
         this.stepPlanner = stepPlanner;
         this.lengthPolicy = lengthPolicy;
@@ -68,7 +72,7 @@ public class SceneNovelGenerationWorkflowDefinition implements AgentWorkflowDefi
 
     @Override
     public int maxAttempts(String stepKey) {
-        return MAX_ATTEMPTS;
+        return ChapterGenerationReflectionCoordinator.isStep(stepKey) ? 2 : MAX_ATTEMPTS;
     }
 
     @Override
@@ -87,6 +91,9 @@ public class SceneNovelGenerationWorkflowDefinition implements AgentWorkflowDefi
         }
         if (ChapterGenerationStepPlanner.GENERATE_CHAPTER.equals(stepKey)) {
             return generateWholeChapter(context, generationId);
+        }
+        if (ChapterGenerationReflectionCoordinator.isStep(stepKey)) {
+            return reflection.execute(stepKey, stateStore.requireGeneration(generationId), context);
         }
         if (!stepKey.startsWith(ChapterGenerationStepPlanner.GENERATE_PREFIX)) {
             throw new BusinessException(ErrorCode.AGENT_CHECKPOINT_INVALID, "场景生成步骤键不合法");
@@ -112,6 +119,9 @@ public class SceneNovelGenerationWorkflowDefinition implements AgentWorkflowDefi
         }
         if (ChapterGenerationStepPlanner.GENERATE_CHAPTER.equals(stepKey)) {
             stateStore.applyWholeChapterResult(generationId, result);
+            return;
+        }
+        if (ChapterGenerationReflectionCoordinator.isStep(stepKey)) {
             return;
         }
         ChapterGenerationSceneEntity scene = stateStore.applySceneResult(generationId, result);
@@ -161,17 +171,20 @@ public class SceneNovelGenerationWorkflowDefinition implements AgentWorkflowDefi
 
     private AgentStepResult generateWholeChapter(AgentStepExecutionContext context, Long generationId) {
         ChapterGenerationEntity generation = stateStore.requireGeneration(generationId);
+        boolean enabled = Boolean.TRUE.equals(context.input().get("autoReflectionEnabled"));
         if (org.springframework.util.StringUtils.hasText(generation.getGeneratedContent())
                 && org.springframework.util.StringUtils.hasText(generation.getGenerationTemplateVersion())) {
             return AgentStepResult.completed(Map.of("skipped", true), Map.of(),
-                    ChapterGenerationStepPlanner.FINALIZE);
+                    enabled ? ChapterGenerationReflectionCoordinator.EVALUATE : ChapterGenerationStepPlanner.FINALIZE);
         }
         int targetWordCount = targetChapterWordCount(context.input());
-        return modelInvoker.generateWholeChapter(
+        AgentStepResult result = modelInvoker.generateWholeChapter(
                 generation,
                 promptCompiler.compileWholeChapter(generation, targetWordCount),
                 targetWordCount,
                 context);
+        return enabled ? new AgentStepResult(result.outputSummary(), result.checkpointState(),
+                ChapterGenerationReflectionCoordinator.EVALUATE, result.modelCallRef(), result.interruption()) : result;
     }
 
     private SceneWordRange wordRange(Map<String, Object> input) {
