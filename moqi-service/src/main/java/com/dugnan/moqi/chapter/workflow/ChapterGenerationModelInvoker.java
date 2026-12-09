@@ -273,7 +273,7 @@ public class ChapterGenerationModelInvoker {
         }
     }
 
-    private String requireProse(String value) {
+    String requireProse(String value) {
         String content = value == null ? "" : value.trim();
         if (!StringUtils.hasText(content)) {
             throw new BusinessException(ErrorCode.BUSINESS_ERROR, "模型未返回整章正文");

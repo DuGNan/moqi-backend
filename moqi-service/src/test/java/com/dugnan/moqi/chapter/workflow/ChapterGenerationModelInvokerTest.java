@@ -184,6 +184,35 @@ class ChapterGenerationModelInvokerTest {
         verify(completionHandler).generationDelta(generation, "夜雨落在窗沿。");
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints = {1, 180})
+    void sendsCompleteReadableChecklistInBothProviderMessages(int paragraphs) throws Exception {
+        String instructions = "## 硬约束核对清单\\n- 【不可遗漏的关键发现与结局】认出信上的旧友印记（依据：场景结局）";
+        String basis = "他走向码头。".repeat(paragraphs);
+        ChapterGenerationEntity generation = generation();
+        generation.setBasisSnapshotJson(objectMapper.writeValueAsString(Map.of(
+                "chapterGenerationBrief", Map.of("content", instructions, "fingerprint", "test",
+                        "hardConstraints", List.of(Map.of("category", "key_discovery_or_outcome"))),
+                "baseGeneration", Map.of("content", basis))));
+        WholeChapterPrompt prompt = new ChapterGenerationPromptCompiler(null, null, null, objectMapper)
+                .compileWholeChapter(generation, 1200);
+        LlmStreamCall call = completedCall(null);
+        when(provider.stream(any(), any())).thenAnswer(invocation -> {
+            Consumer<LlmStreamEvent> consumer = invocation.getArgument(1);
+            consumer.accept(new LlmStreamEvent.TextDelta("他认出了印记。"));
+            return call;
+        });
+        invoker.generateWholeChapter(generation, prompt, 1200, nullSafeContext());
+        var captured = org.mockito.ArgumentCaptor.forClass(com.dugnan.moqi.llm.LlmRequest.class);
+        verify(provider).stream(captured.capture(), any());
+        var messages = captured.getValue().messages();
+        assertThat(messages).extracting(LlmMessage::role).containsExactly(LlmRole.SYSTEM, LlmRole.USER);
+        assertThat(messages.get(0).content()).contains("落笔与收尾前逐条核对硬约束清单");
+        assertThat(messages.get(1).content()).contains(instructions, basis);
+        assertThat(messages).extracting(LlmMessage::content).allSatisfy(text ->
+                assertThat(text).doesNotContain("{", "}", "hardConstraints", "constraintKey", "key_discovery_or_outcome"));
+    }
+
     @Test
     void rejectsJsonOrPromptEchoAsWholeChapterProse() throws Exception {
         ChapterGenerationEntity generation = generation();

@@ -111,7 +111,7 @@ public class ProseCandidateAdoptionServiceImpl implements ProseCandidateAdoption
         if (!StringUtils.hasText(candidate.getContent())) {
             blocking.add("empty_content");
         }
-        ChapterGenerationEvaluationReportEntity report = latestWholeReport(candidate.getQualityGenerationId());
+        ChapterGenerationEvaluationReportEntity report = latestWholeReport(candidate.getQualityGenerationId(), candidate.getContentHash());
         if (!CANDIDATE_ACTIVE.equals(candidate.getCandidateStatus())) {
             blocking.add(BLOCK_CANDIDATE_NOT_ACTIVE);
         }
@@ -175,7 +175,10 @@ public class ProseCandidateAdoptionServiceImpl implements ProseCandidateAdoption
                 chapterId, request.qualityReportId());
         List<ChapterGenerationEvaluationReportEntity> wholeReports =
                 reportMapper.selectWholeReportsForUpdate(candidate.getQualityGenerationId());
-        requireAdoptableReport(candidate, report, wholeReports.isEmpty() ? null : wholeReports.get(0));
+        requireAdoptableReport(candidate, report, wholeReports.stream()
+                .filter(item -> !Integer.valueOf(1).equals(item.getRevisionAttempt())
+                        || item.getIdempotencyKey() == null || !item.getIdempotencyKey().startsWith("automatic:")
+                        || Objects.equals(item.getContentHash(), candidate.getContentHash())).findFirst().orElse(null));
         if (!assistanceMapper.selectPendingForAdoption(chapterId, candidateId).isEmpty()) {
             throw blocked("候选仍有待确认正文修改提案");
         }
@@ -353,11 +356,11 @@ public class ProseCandidateAdoptionServiceImpl implements ProseCandidateAdoption
         }
     }
 
-    private ChapterGenerationEvaluationReportEntity latestWholeReport(Long generationId) {
+    private ChapterGenerationEvaluationReportEntity latestWholeReport(Long generationId, String contentHash) {
         if (generationId == null) {
             return null;
         }
-        return reportMapper.selectOne(new LambdaQueryWrapper<ChapterGenerationEvaluationReportEntity>()
+        return reportMapper.selectOne(ChapterGenerationEvaluationReportMapper.forContent(contentHash)
                 .eq(ChapterGenerationEvaluationReportEntity::getGenerationId, generationId)
                 .isNull(ChapterGenerationEvaluationReportEntity::getGenerationSceneId)
                 .eq(ChapterGenerationEvaluationReportEntity::getDeleted, 0)

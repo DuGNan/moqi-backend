@@ -113,14 +113,26 @@ class ChapterGenerationPromptCompilerTest {
         var first = compiler.compileWholeChapter(generation, 3000);
         var second = compiler.compileWholeChapter(generation, 3000);
 
-        assertThat(first.templateVersion()).isEqualTo("whole-chapter-v1");
+        assertThat(first.templateVersion()).isEqualTo("whole-chapter-v2");
         assertThat(first.sourceFingerprint()).isEqualTo(second.sourceFingerprint());
         assertThat(first.messages()).extracting(message -> message.content()).allSatisfy(content ->
                 assertThat(content).doesNotContain("\"sceneKey\"", "{\""));
         assertThat(first.messages().get(1).content())
                 .contains("因果前置", "林风：禁止推断身世", "建议区间：2600 至 3400 字",
-                        "scene-1：high（核心转折）", "林风推开了门。")
+                        "该场景：重点展开（核心转折）", "林风推开了门。")
                 .doesNotContain("ScenePlan");
+    }
+
+    @Test
+    void rejectsUnknownCapacityStatusInsteadOfSendingAnInternalCode() {
+        ChapterGenerationEntity generation = generation();
+        generation.setBasisSnapshotJson("""
+                {"chapterGenerationBrief":{"content":"结尾发现印记","fingerprint":"f"},
+                 "chapterCapacityAssessment":{"result":{"status":"high"}}}
+                """);
+        var compiler = new ChapterGenerationPromptCompiler(null, null, null, new ObjectMapper());
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> compiler.compileWholeChapter(generation, 1200))
+                .isInstanceOf(com.dugnan.moqi.common.exception.BusinessException.class).hasMessageContaining("容量状态");
     }
 
     private ChapterGenerationEntity generation() {

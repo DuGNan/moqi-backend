@@ -469,6 +469,7 @@ public class SceneGenerationServiceImpl implements SceneGenerationService {
         snapshot.put("requiredEndingState", brief.requiredEndingState());
         snapshot.put("creativeFreedom", brief.creativeFreedom());
         snapshot.put("prohibitedInventions", brief.prohibitedInventions());
+        snapshot.put("hardConstraints", brief.hardConstraints());
         snapshot.put("sourceRefs", brief.sourceRefs());
         snapshot.put("fingerprint", brief.fingerprint());
         snapshot.put("compiledAt", brief.compiledAt().toString());
@@ -688,12 +689,17 @@ public class SceneGenerationServiceImpl implements SceneGenerationService {
         }
     }
 
+    @org.springframework.beans.factory.annotation.Value("${moqi.chapter.generation.auto-reflection-enabled:true}")
+    private boolean autoReflectionEnabled = true;
+
     private Map<String, Object> runInput(
             Long generationId,
             CreateSceneGenerationRequest request,
             int targetWordCount) {
         Map<String, Object> input = new LinkedHashMap<>();
         input.put("generationId", generationId);
+        input.put("autoReflectionEnabled", request.autoReflectionEnabled() == null
+                ? autoReflectionEnabled : request.autoReflectionEnabled());
         input.put("targetChapterWordCount", targetWordCount);
         if (request.temperature() != null) {
             input.put("temperature", request.temperature());

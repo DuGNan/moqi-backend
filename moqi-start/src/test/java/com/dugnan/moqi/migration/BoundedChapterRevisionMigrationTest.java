@@ -15,6 +15,14 @@ import org.springframework.core.io.ClassPathResource;
 class BoundedChapterRevisionMigrationTest {
 
     @Test
+    void retainsManualDefaultAndNullableReflectionDrafts() throws Exception {
+        String sql = new ClassPathResource("db/migration/V70__add_bounded_revision_reflection_audit.sql")
+                .getContentAsString(StandardCharsets.UTF_8);
+        assertThat(sql).contains("ALTER TABLE bounded_chapter_revisions", "NOT NULL DEFAULT 'manual'",
+                "initial_content LONGTEXT NULL", "revised_content LONGTEXT NULL");
+    }
+
+    @Test
     void addsBoundedRevisionTraceabilityAndOneRoundConstraint() throws Exception {
         String sql = new ClassPathResource("db/migration/V39__add_bounded_chapter_revisions.sql")
                 .getContentAsString(StandardCharsets.UTF_8);

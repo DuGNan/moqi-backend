@@ -22,6 +22,7 @@ import org.springframework.util.StringUtils;
 
 import com.dugnan.moqi.chapter.dto.ProseWorkspaceModels.GenerationTaskSummary;
 import com.dugnan.moqi.chapter.dto.SceneGenerationModels.CreateSceneGenerationRequest;
+import com.dugnan.moqi.chapter.entity.BoundedChapterRevisionEntity;
 import com.dugnan.moqi.chapter.entity.ChapterGenerationEntity;
 import com.dugnan.moqi.chapter.entity.ChapterProseCandidateEntity;
 import com.dugnan.moqi.chapter.mapper.ChapterGenerationMapper;
@@ -167,6 +168,10 @@ public class ProseGenerationTargetService {
     /** 与旧物化流程共用其 REQUIRES_NEW 事务，不将候选物化为第二个对象。 */
     @Transactional(propagation = Propagation.MANDATORY, rollbackFor = RuntimeException.class)
     public void complete(ChapterGenerationEntity supplied) {
+        complete(supplied, null);
+    }
+
+    void complete(ChapterGenerationEntity supplied, BoundedChapterRevisionEntity revision) {
         ChapterEntity chapter = chapterMapper.selectByIdForUpdate(supplied.getChapterId());
         ChapterGenerationEntity generation = generationMapper.selectOne(
                 new LambdaQueryWrapper<ChapterGenerationEntity>()
@@ -198,7 +203,14 @@ public class ProseGenerationTargetService {
         }
         String content = generation.getGeneratedContent();
         int changed;
+        Long revisionId = revision != null && generation.getId().equals(revision.getResultGenerationId())
+                ? revision.getId() : null;
         if (destination.candidate() == null) {
+            if (revision != null && BoundedChapterRevisionEntity.AUTO_REFLECTION.equals(revision.getTriggerMode())
+                    && revisionId == null) {
+                settle(generation, STATUS_CONFLICT, "初稿仍需人工处理，已保留原正式正文");
+                return;
+            }
             changed = chapterMapper.adoptContentIfVersion(chapter.getId(), content,
                     generation.getId(), destination.version());
         } else {
@@ -215,8 +227,9 @@ public class ProseGenerationTargetService {
                     .eq("candidate_status", "active").eq("adoption_status", "unadopted")
                     .set("content", content).set("content_hash", hash(content))
                     .set("word_count", content.codePointCount(0, content.length()))
-                    .set("source_kind", "generation").set("source_generation_id", generation.getId())
-                    .set("source_bounded_revision_id", null).set("quality_generation_id", generation.getId())
+                    .set("source_kind", revisionId == null ? "generation" : "bounded_revision")
+                    .set("source_generation_id", generation.getId())
+                    .set("source_bounded_revision_id", revisionId).set("quality_generation_id", generation.getId())
                     .set("quality_request_status", "pending")
                     .set("version", destination.version() + 1).set("gmt_modified", LocalDateTime.now()));
         }

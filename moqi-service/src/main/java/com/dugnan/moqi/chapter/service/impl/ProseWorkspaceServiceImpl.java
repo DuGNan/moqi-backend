@@ -565,7 +565,7 @@ public class ProseWorkspaceServiceImpl implements ProseWorkspaceService {
                     null, null, null, false, null);
         }
         List<ChapterGenerationEvaluationReportEntity> reports = reportMapper.selectList(
-                new LambdaQueryWrapper<ChapterGenerationEvaluationReportEntity>()
+                ChapterGenerationEvaluationReportMapper.forContent(candidate.getContentHash())
                         .eq(ChapterGenerationEvaluationReportEntity::getGenerationId, candidate.getQualityGenerationId())
                         .isNull(ChapterGenerationEvaluationReportEntity::getGenerationSceneId)
                         .eq(ChapterGenerationEvaluationReportEntity::getDeleted, 0)

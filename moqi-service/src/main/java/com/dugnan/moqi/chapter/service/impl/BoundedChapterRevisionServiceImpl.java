@@ -197,7 +197,7 @@ public class BoundedChapterRevisionServiceImpl implements BoundedChapterRevision
     @Transactional(rollbackFor = RuntimeException.class)
     public AgentRunView cancel(Long chapterId, Long generationId, Long revisionId) {
         BoundedChapterRevisionEntity revision = requireRevision(chapterId, generationId, revisionId);
-        if (revision.getAgentRunId() == null) {
+        if (revision.getAgentRunId() == null || BoundedChapterRevisionEntity.AUTO_REFLECTION.equals(revision.getTriggerMode())) {
             throw new BusinessException(ErrorCode.GENERATION_STATUS_CONFLICT, "有界修订没有可取消的运行");
         }
         AgentRunView run = agentRuntime.cancel(revision.getAgentRunId());
@@ -475,7 +475,7 @@ public class BoundedChapterRevisionServiceImpl implements BoundedChapterRevision
     private BoundedRevisionView view(BoundedChapterRevisionEntity item) {
         String status = item.getRevisionStatus();
         String stopReason = item.getStopReason();
-        if (item.getResultReportId() != null && evaluationService != null) {
+        if (!BoundedChapterRevisionEntity.AUTO_REFLECTION.equals(item.getTriggerMode()) && item.getResultReportId() != null && evaluationService != null) {
             EvaluationReportView report = evaluationService.get(
                     item.getChapterId(), item.getResultGenerationId(), item.getResultReportId());
             if (REPORT_FAILED.equals(report.reportStatus())) {

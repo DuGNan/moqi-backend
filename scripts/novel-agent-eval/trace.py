@@ -100,16 +100,18 @@ def evaluation_traces(db, record, binding, has_output_table):
         "'conclusion',r.conclusion,'findings',r.findings_json,'operation',c.operation_type,"
         "'sourceSnapshotId',r.context_snapshot_id,'sourceFingerprint',r.input_fingerprint,"
         "'reportModelCallId',r.model_call_id) "
-        "FROM chapter_generation_evaluation_reports r JOIN llm_model_calls c "
+        "FROM chapter_generation_evaluation_reports r LEFT JOIN llm_model_calls c "
         "ON c.ai_task_id=r.ai_task_id AND c.work_id=r.work_id AND c.chapter_id=r.chapter_id "
-        f"WHERE r.generation_id={generation} AND r.work_id={work} AND r.chapter_id={chapter} "
         "AND c.workflow_type='chapter_generation_evaluation_v1' "
-        "AND c.operation_type IN ('semantic_evaluate','re_evaluate') AND r.deleted=0 AND c.deleted=0 "
-        "ORDER BY c.id"
+        "AND (r.agent_run_id IS NOT NULL OR r.evaluator_version<>'whole-chapter-evaluator-v4' OR c.id=r.model_call_id) "
+        "AND c.operation_type IN ('semantic_evaluate','re_evaluate') AND c.deleted=0 "
+        f"WHERE r.generation_id={generation} AND r.work_id={work} AND r.chapter_id={chapter} AND r.deleted=0 "
+        "ORDER BY r.id,c.id"
     )
     reports = [json.loads(row) for row in rows.splitlines()]
     for report in reports:
-        report["rawOutput"] = raw_output(db, report["callId"], has_output_table)
+        report["rawOutput"] = (raw_output(db, report["callId"], has_output_table) if report["callId"]
+                               else {"status": "unobservable", "reason": "no matching evaluator call"})
         # The report is the workflow's final aggregate, not the parsed result of every attempt.
         final = {key: report.pop(key) for key in ("reportStatus", "conclusion", "findings")}
         if report["reportModelCallId"] == report["callId"]:
@@ -141,6 +143,23 @@ def task_trace(db, task_id, binding, operation, sources):
     return dict(result,status="observed",kind="source_snapshot_for_verified_request_path",
                 operation=operation,snapshotId=int(sid),items=items,decisions=snapshot.get("decisions",[]),
                 matchedExactSourceTexts=exact_mentions(items,sources), **frozen_ranking(snapshot))
+
+
+def bounded_revision_trace(db, generation, binding, capture):
+    row = db.query(
+        "SELECT JSON_OBJECT('triggerMode',b.trigger_mode,'revisionStatus',b.revision_status,"
+        "'stopReason',b.stop_reason,'findingKeys',b.finding_keys_json,'sourceReportId',b.source_report_id,"
+        "'resultReportId',b.result_report_id,'revisionModelCallId',b.revision_model_call_id,"
+        "'initialContent',b.initial_content,'revisedContent',b.revised_content) "
+        f"FROM bounded_chapter_revisions b WHERE b.source_generation_id={int(generation)} "
+        f"AND b.work_id={int(binding['workId'])} AND b.chapter_id={int(binding['chapterId'])} AND b.deleted=0"
+    )
+    if not row:
+        return None
+    revision = json.loads(row)
+    call_id = revision["revisionModelCallId"]
+    revision["rawOutput"] = raw_output(db, call_id, capture) if call_id else {"status": "unobservable"}
+    return revision
 
 
 def generation_trace(db,record,binding,sources):
@@ -201,6 +220,10 @@ def main():
         "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() "
         "AND table_name='llm_eval_output_evidence'"
     ) == "1"
+    has_revision_audit = db.query(
+        "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() "
+        "AND table_name='bounded_chapter_revisions' AND column_name='trigger_mode'"
+    ) == "1"
     sources=read(args.suite)["sources"]
     if args.run.resolve()==args.output.resolve():
         p.error("write traces to a separate evidence directory")
@@ -232,6 +255,10 @@ def main():
                 for generation, scope in runs:
                     item = generation_trace(db, generation, scope, sources)
                     item["evaluations"] = evaluation_traces(db, generation, scope, has_output_table)
+                    if has_revision_audit and item.get("generationId"):
+                        revision = bounded_revision_trace(db, item["generationId"], scope, has_output_table)
+                        if revision:
+                            item["boundedRevision"] = revision
                     final = (generation.get("generation") or {}).get("generatedContent")
                     evidence.append(output_pair(db, item, final, has_output_table))
             elif action=="checker":

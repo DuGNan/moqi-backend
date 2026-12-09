@@ -42,8 +42,24 @@ class ChapterGenerationBriefCompilerTest {
                 .contains("林风（人物）：舰桥值班员，只知道备用电源失效", "当前状态：受伤",
                         "角色认知边界：不知道内鬼身份", "禁止推断：不得补造军衔")
                 .doesNotContain("\"sceneKey\"", "{");
-        assertThat(first.templateVersion()).isEqualTo("chapter-generation-brief-v2-entity-cards");
+        assertThat(first.templateVersion()).isEqualTo("chapter-generation-brief-v3-hard-constraints");
+        assertThat(first.hardConstraints()).extracting(ChapterGenerationBrief.HardConstraint::category)
+                .containsSubsequence("author_decision", "previous_commitment_or_time", "entity_identity_or_life",
+                        "key_discovery_or_outcome", "epistemic_or_prohibition_boundary");
+        assertThat(first.hardConstraints()).extracting(ChapterGenerationBrief.HardConstraint::requirement)
+                .contains("先救伤员", "约好明天上午九点前撤离。", "「林风」代称固定为：他", "「林风」生死状态为：健在",
+                        "取得局部控制权", "不得新增援军", "「林风」认知限于：不知道内鬼身份");
+        assertThat(first.content()).doesNotContain("constraintKey", "author_decision", "entity_identity_or_life");
         assertThat(first.compiledAt()).isNotEqualTo(second.compiledAt());
+    }
+
+    @Test
+    void readsFrozenLegacyBriefWithNoChecklist() throws Exception {
+        var legacy = new ObjectMapper().readValue(
+                "{\"templateVersion\":\"chapter-generation-brief-v2-entity-cards\",\"content\":\"原冻结正文说明\"}",
+                ChapterGenerationBrief.class);
+        assertThat(legacy.hardConstraints()).isEmpty();
+        assertThat(legacy.content()).isEqualTo("原冻结正文说明");
     }
 
     @Test
@@ -72,10 +88,10 @@ class ChapterGenerationBriefCompilerTest {
         GenerationEntityCard card = new GenerationEntityCard(
                 101L, "人物", "林风", List.of("阿风"), "长夜号", "视角人物", "受伤",
                 "不知道内鬼身份", "首次说明值班职责", "不得补造军衔", false,
-                "舰桥值班员，只知道备用电源失效", "3");
+                "舰桥值班员，只知道备用电源失效", "3", "男", "他", "健在");
         return new ChapterGenerationBriefSource(
                 1L, "长夜号", 2L, 2, "失控舰桥", consensus, outline,
-                List.of(new ScenePlanView(301L, "alarm", 1, 2, scene)), "舱门在身后锁死。", "警报响起",
+                List.of(new ScenePlanView(301L, "alarm", 1, 2, scene)), "约好明天上午九点前撤离。", "警报响起",
                 List.of("备用电源被切断"),
                 List.of(card),
                 List.of(new EntityExplanation(

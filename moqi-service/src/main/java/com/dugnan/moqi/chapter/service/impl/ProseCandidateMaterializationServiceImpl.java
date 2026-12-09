@@ -72,7 +72,8 @@ public class ProseCandidateMaterializationServiceImpl implements ProseCandidateM
 
     private void doMaterialize(ChapterGenerationEntity generation) {
         if (generation != null && generation.getTargetObjectId() != null) {
-            generationTargetService.complete(generation);
+            BoundedChapterRevisionEntity bounded = boundedResult(generation);
+            generationTargetService.complete(generation, bounded);
             return;
         }
         if (generation == null || generation.getId() == null || generation.getGeneratedContent() == null) {
@@ -85,10 +86,10 @@ public class ProseCandidateMaterializationServiceImpl implements ProseCandidateM
         }
         ChapterProseCandidateEntity parent = generation.getBaseGenerationId() == null
                 ? null : findBySourceGeneration(generation.getBaseGenerationId());
-        BoundedChapterRevisionEntity bounded = boundedRevisionMapper.selectOne(
-                new LambdaQueryWrapper<BoundedChapterRevisionEntity>()
-                        .eq(BoundedChapterRevisionEntity::getResultGenerationId, generation.getId())
-                        .eq(BoundedChapterRevisionEntity::getDeleted, 0));
+        BoundedChapterRevisionEntity bounded = boundedResult(generation);
+        if (bounded != null && bounded.getResultGenerationId() == null) {
+            bounded = null;
+        }
         ChapterProseCandidateEntity candidate = new ChapterProseCandidateEntity();
         candidate.setWorkId(generation.getWorkId());
         candidate.setChapterId(generation.getChapterId());
@@ -119,6 +120,15 @@ public class ProseCandidateMaterializationServiceImpl implements ProseCandidateM
                     .isNull("root_candidate_id")
                     .set("root_candidate_id", candidate.getId()));
         }
+    }
+
+    private BoundedChapterRevisionEntity boundedResult(ChapterGenerationEntity generation) {
+        return boundedRevisionMapper.selectOne(
+                new LambdaQueryWrapper<BoundedChapterRevisionEntity>()
+                        .and(query -> query.eq(BoundedChapterRevisionEntity::getResultGenerationId, generation.getId())
+                                .or().eq(BoundedChapterRevisionEntity::getSourceGenerationId, generation.getId())
+                                .eq(BoundedChapterRevisionEntity::getTriggerMode, BoundedChapterRevisionEntity.AUTO_REFLECTION))
+                        .eq(BoundedChapterRevisionEntity::getDeleted, 0));
     }
 
     @Override

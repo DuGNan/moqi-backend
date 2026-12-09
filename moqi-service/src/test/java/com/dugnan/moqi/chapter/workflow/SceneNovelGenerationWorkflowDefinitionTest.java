@@ -54,7 +54,8 @@ class SceneNovelGenerationWorkflowDefinitionTest {
     void setUp() {
         lengthPolicy = new ChapterGenerationLengthPolicy();
         workflow = new SceneNovelGenerationWorkflowDefinition(
-                stateStore, stepPlanner, lengthPolicy, promptCompiler, modelInvoker, completionHandler);
+                stateStore, stepPlanner, lengthPolicy, promptCompiler, modelInvoker, completionHandler,
+                mock(ChapterGenerationReflectionCoordinator.class));
     }
 
     @Test
@@ -152,6 +153,19 @@ class SceneNovelGenerationWorkflowDefinitionTest {
 
         assertThat(result.outputSummary()).containsEntry("skipped", true);
         assertThat(result.nextStepKey()).isEqualTo("finalize_generation");
+        verify(modelInvoker, never()).generateWholeChapter(any(), any(), any(Integer.class), any());
+    }
+
+    @Test
+    void resumesPersistedWholeChapterAtFrozenReflectionStep() {
+        ChapterGenerationEntity generation = generation();
+        generation.setGeneratedContent("已持久化初稿");
+        generation.setGenerationTemplateVersion("whole-chapter-v2");
+        when(stateStore.requireGeneration(7L)).thenReturn(generation);
+        var context = new AgentStepExecutionContext(11L, 12L, "generate_chapter", 1, "effect",
+                Map.of("generationId", 7L, "autoReflectionEnabled", true), Map.of(), Map.of(), null);
+        assertThat(workflow.execute("generate_chapter", context).nextStepKey()).isEqualTo("reflect_evaluate");
+        assertThat(workflow.maxAttempts("reflect_revise")).isEqualTo(2);
         verify(modelInvoker, never()).generateWholeChapter(any(), any(), any(Integer.class), any());
     }
 

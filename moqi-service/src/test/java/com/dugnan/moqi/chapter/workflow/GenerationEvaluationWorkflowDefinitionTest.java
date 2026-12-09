@@ -114,7 +114,7 @@ class GenerationEvaluationWorkflowDefinitionTest {
                 .contains("禁止输出 low、medium、high 等文本")
                 .contains("evidenceRange 必须是 JSON 字符串或 null")
                 .contains("只能填写输入 sourceSnapshot.sceneId")
-                .contains("必须是 JSON 布尔值");
+                .contains("必须是 JSON 布尔值", "先逐条核对", "hard_constraint_omission", "本应承载", "source_conflict", "planning_change");
     }
 
     @Test

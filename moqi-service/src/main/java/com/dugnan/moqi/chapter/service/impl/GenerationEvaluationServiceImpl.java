@@ -66,7 +66,7 @@ public class GenerationEvaluationServiceImpl implements GenerationEvaluationServ
 
     public static final String WORKFLOW_TYPE = "chapter_generation_evaluation_v1";
     public static final String RULESET_VERSION = "whole-chapter-rules-v2";
-    public static final String EVALUATOR_VERSION = "whole-chapter-evaluator-v3";
+    public static final String EVALUATOR_VERSION = "whole-chapter-evaluator-v4";
     private static final String LOCAL_USER = "local-user";
     private static final String STATUS_QUEUED = "queued";
     private static final String STATUS_READY = "ready";
@@ -82,6 +82,9 @@ public class GenerationEvaluationServiceImpl implements GenerationEvaluationServ
     private static final String BOUNDED_RE_EVALUATING = "re_evaluating";
     private static final String SEVERITY_BLOCKING = "blocking";
     private static final List<String> FINDING_SEVERITIES = List.of(SEVERITY_BLOCKING, "warning", "info");
+    private static final String STATUS_RUNNING = "running";
+    private static final String HARD_CONSTRAINT_OMISSION = "hard_constraint_omission";
+    private static final int MAX_OMISSION_EVIDENCE_LENGTH = 180;
     private static final int MAX_FINDING_COUNT = 30;
     private static final double MIN_CONFIDENCE = 0D;
     private static final double MAX_CONFIDENCE = 1D;
@@ -135,7 +138,6 @@ public class GenerationEvaluationServiceImpl implements GenerationEvaluationServ
         ChapterGenerationSceneEntity scene = requireScene(generationId, request.generationSceneId());
         FrozenEvaluationSource frozenSource = freezeSource(generation, scene);
         String source = frozenSource.sourceJson();
-        EvaluationBindings bindings = bindings(generation, source);
         String fingerprint = inputFingerprint(source);
         ChapterGenerationEvaluationReportEntity existing = reportMapper.selectOne(
                 new LambdaQueryWrapper<ChapterGenerationEvaluationReportEntity>()
@@ -157,26 +159,8 @@ public class GenerationEvaluationServiceImpl implements GenerationEvaluationServ
         task.setDeleted(0);
         task.setVersion(0);
         taskMapper.insert(task);
-        ChapterGenerationEvaluationReportEntity report = new ChapterGenerationEvaluationReportEntity();
-        report.setWorkId(generation.getWorkId());
-        report.setChapterId(chapterId);
-        report.setGenerationId(generationId);
-        report.setGenerationSceneId(scene == null ? null : scene.getId());
-        report.setContextSnapshotId(frozenSource.contextSnapshotId());
-        report.setAiTaskId(task.getId());
-        report.setIdempotencyKey(request.idempotencyKey());
-        report.setInputFingerprint(fingerprint);
-        report.setSourceSnapshotJson(source);
-        report.setReportStatus(STATUS_QUEUED);
-        report.setRulesetVersion(RULESET_VERSION);
-        report.setEvaluatorVersion(EVALUATOR_VERSION);
-        report.setContentHash(bindings.contentHash());
-        report.setBriefFingerprint(bindings.briefFingerprint());
-        report.setSourceFingerprint(bindings.sourceFingerprint());
-        report.setRevisionAttempt(0);
-        report.setDeleted(0);
-        report.setVersion(0);
-        reportMapper.insert(report);
+        ChapterGenerationEvaluationReportEntity report = insertReport(generation, scene, frozenSource,
+                request.idempotencyKey(), task.getId(), 0);
         AgentRunView run = agentRuntime.start(new StartAgentRunCommand(LOCAL_USER, generation.getWorkId(), chapterId,
                 WORKFLOW_TYPE, request.idempotencyKey(), generation.getVersion().longValue(),
                 Map.of("reportId", report.getId()), task.getId()));
@@ -185,23 +169,94 @@ public class GenerationEvaluationServiceImpl implements GenerationEvaluationServ
         return get(chapterId, generationId, report.getId());
     }
 
+    private ChapterGenerationEvaluationReportEntity insertReport(ChapterGenerationEntity generation,
+            ChapterGenerationSceneEntity scene, FrozenEvaluationSource frozenSource, String key, Long taskId, int attempt) {
+        String source = frozenSource.sourceJson();
+        EvaluationBindings bindings = bindings(generation, source);
+        ChapterGenerationEvaluationReportEntity report = new ChapterGenerationEvaluationReportEntity();
+        report.setWorkId(generation.getWorkId());
+        report.setChapterId(generation.getChapterId());
+        report.setGenerationId(generation.getId());
+        report.setGenerationSceneId(scene == null ? null : scene.getId());
+        report.setContextSnapshotId(frozenSource.contextSnapshotId());
+        report.setAiTaskId(taskId);
+        report.setIdempotencyKey(key);
+        report.setInputFingerprint(inputFingerprint(source));
+        report.setSourceSnapshotJson(source);
+        report.setReportStatus(STATUS_QUEUED);
+        report.setRulesetVersion(RULESET_VERSION);
+        report.setEvaluatorVersion(EVALUATOR_VERSION);
+        report.setContentHash(bindings.contentHash());
+        report.setBriefFingerprint(bindings.briefFingerprint());
+        report.setSourceFingerprint(bindings.sourceFingerprint());
+        report.setRevisionAttempt(attempt);
+        report.setDeleted(0);
+        report.setVersion(0);
+        reportMapper.insert(report);
+        return report;
+    }
+
+    /** 为当前生成步骤创建报告，修补稿只从独立审计记录读取。 */
+    @Transactional(rollbackFor = RuntimeException.class)
+    public EvaluationReportView reflectionReport(Long generationId, int attempt) {
+        ChapterGenerationEntity generation = generationMapper.selectById(generationId);
+        if (generation == null || !STATUS_RUNNING.equals(generation.getGenerationStatus())) {
+            throw new BusinessException(ErrorCode.GENERATION_STATUS_CONFLICT, "生成状态已变化");
+        }
+        String content = generation.getGeneratedContent();
+        if (attempt == 1) {
+            BoundedChapterRevisionEntity revision = pendingRevision(generationId);
+            if (revision == null) {
+                throw new BusinessException(ErrorCode.GENERATION_STATUS_CONFLICT, "缺少待重评修补稿");
+            }
+            content = revision.getRevisedContent();
+        }
+        if (blank(content)) {
+            throw new BusinessException(ErrorCode.GENERATION_STATUS_CONFLICT, "评价正文为空");
+        }
+        String key = automaticKey(content);
+        ChapterGenerationEvaluationReportEntity existing = automaticReport(generationId, key);
+        return view(existing == null ? insertReport(generation, null,
+                freezeSource(generation, null, content, true), key, generation.getAiTaskId(), attempt) : existing);
+    }
+
+    private BoundedChapterRevisionEntity pendingRevision(Long generationId) {
+        return boundedRevisionMapper.selectOne(new LambdaQueryWrapper<BoundedChapterRevisionEntity>()
+                .eq(BoundedChapterRevisionEntity::getSourceGenerationId, generationId)
+                .eq(BoundedChapterRevisionEntity::getTriggerMode, BoundedChapterRevisionEntity.AUTO_REFLECTION)
+                .eq(BoundedChapterRevisionEntity::getRevisionStatus, BOUNDED_RE_EVALUATING));
+    }
+
+    private ChapterGenerationEvaluationReportEntity automaticReport(Long generationId, String key) {
+        return reportMapper.selectOne(new LambdaQueryWrapper<ChapterGenerationEvaluationReportEntity>()
+                .eq(ChapterGenerationEvaluationReportEntity::getGenerationId, generationId)
+                .eq(ChapterGenerationEvaluationReportEntity::getIdempotencyKey, key)
+                .eq(ChapterGenerationEvaluationReportEntity::getDeleted, 0));
+    }
+
+    private String automaticKey(String content) {
+        return "automatic:" + hash(content == null ? "" : content) + ":" + RULESET_VERSION + ":" + EVALUATOR_VERSION;
+    }
+
     @Override
     public EvaluationReportView createAutomatic(Long chapterId, Long generationId) {
         ChapterGenerationEntity generation = requireGeneration(chapterId, generationId);
         if (!GENERATION_PREVIEW.equals(generation.getGenerationStatus())) {
             throw new BusinessException(ErrorCode.GENERATION_STATUS_CONFLICT, "只有已完成正文候选可以进入强制评价");
         }
-        String contentHash = hash(generation.getGeneratedContent() == null ? "" : generation.getGeneratedContent());
-        return create(chapterId, generationId,
-                new CreateEvaluationRequest(null,
-                        "automatic:" + contentHash + ":" + RULESET_VERSION + ":" + EVALUATOR_VERSION));
+        String key = automaticKey(generation.getGeneratedContent());
+        ChapterGenerationEvaluationReportEntity existing = automaticReport(generationId, key);
+        if (existing != null && isCurrent(existing)) {
+            return view(existing);
+        }
+        return create(chapterId, generationId, new CreateEvaluationRequest(null, key));
     }
 
     @Override
     public EvaluationReportView latest(Long chapterId, Long generationId, Long generationSceneId) {
-        requireGeneration(chapterId, generationId);
+        ChapterGenerationEntity generation = requireGeneration(chapterId, generationId);
         ChapterGenerationEvaluationReportEntity report = reportMapper.selectOne(
-                new LambdaQueryWrapper<ChapterGenerationEvaluationReportEntity>()
+                ChapterGenerationEvaluationReportMapper.forContent(hash(Objects.toString(generation.getGeneratedContent(), "")))
                         .eq(ChapterGenerationEvaluationReportEntity::getGenerationId, generationId)
                         .isNull(generationSceneId == null,
                                 ChapterGenerationEvaluationReportEntity::getGenerationSceneId)
@@ -216,7 +271,7 @@ public class GenerationEvaluationServiceImpl implements GenerationEvaluationServ
     public void requireAdoptable(Long chapterId, Long generationId) {
         ChapterGenerationEntity generation = requireGeneration(chapterId, generationId);
         ChapterGenerationEvaluationReportEntity report = reportMapper.selectOne(
-                new LambdaQueryWrapper<ChapterGenerationEvaluationReportEntity>()
+                ChapterGenerationEvaluationReportMapper.forContent(hash(Objects.toString(generation.getGeneratedContent(), "")))
                         .eq(ChapterGenerationEvaluationReportEntity::getGenerationId, generationId)
                         .isNull(ChapterGenerationEvaluationReportEntity::getGenerationSceneId)
                         .eq(ChapterGenerationEvaluationReportEntity::getDeleted, 0)
@@ -448,6 +503,15 @@ public class GenerationEvaluationServiceImpl implements GenerationEvaluationServ
                 && !Boolean.TRUE.equals(finding.blocksAcceptance())) {
             throw new EvaluationFindingContractException("inconsistent_value", base + ".suitableForAutoRevision");
         }
+        if (HARD_CONSTRAINT_OMISSION.equals(finding.category())) {
+            String evidence = finding.evidenceRange();
+            JsonNode snapshot = basisSnapshot(report.getSourceSnapshotJson());
+            if (blank(evidence) || evidence.length() > MAX_OMISSION_EVIDENCE_LENGTH || snapshot == null
+                    || !snapshot.path("generationContent").asText("").contains(evidence)
+                    || !Boolean.TRUE.equals(finding.blocksAcceptance()) || blank(finding.violatedSource())) {
+                throw new EvaluationFindingContractException("invalid_evidence", base + ".evidenceRange");
+            }
+        }
         if (Boolean.TRUE.equals(finding.blocksAcceptance()) && blank(finding.evidenceRange())) {
             throw new EvaluationFindingContractException("missing_evidence", base + ".evidenceRange");
         }
@@ -568,12 +632,22 @@ public class GenerationEvaluationServiceImpl implements GenerationEvaluationServ
     private FrozenEvaluationSource freezeSource(
             ChapterGenerationEntity generation,
             ChapterGenerationSceneEntity scene) {
+        return freezeSource(generation, scene, generation.getGeneratedContent(), false);
+    }
+
+    private FrozenEvaluationSource freezeSource(ChapterGenerationEntity generation, ChapterGenerationSceneEntity scene,
+            String content, boolean reflection) {
         Map<String, Object> source = new LinkedHashMap<>();
         source.put("generationId", generation.getId());
-        source.put("generationVersion", generation.getVersion());
-        source.put("generationContentHash", hash(generation.getGeneratedContent() == null ? "" : generation.getGeneratedContent()));
-        source.put("generationContent", generation.getGeneratedContent());
-        source.put("basisSnapshot", basisSnapshot(generation.getBasisSnapshotJson()));
+        if (!reflection) {
+            source.put("generationVersion", generation.getVersion());
+        }
+        source.put("generationContentHash", hash(content == null ? "" : content));
+        source.put("generationContent", content);
+        JsonNode basis = basisSnapshot(generation.getBasisSnapshotJson());
+        source.put("basisSnapshot", basis);
+        JsonNode constraints = basis == null ? null : basis.path("chapterGenerationBrief").path("hardConstraints");
+        source.put("hardConstraints", constraints != null && constraints.isArray() ? constraints : List.of());
         source.put("sceneId", scene == null ? null : scene.getId());
         source.put("sceneContentHash", scene == null ? null : scene.getContentHash());
         source.put("sceneContent", scene == null ? null : scene.getGeneratedContent());
@@ -654,7 +728,23 @@ public class GenerationEvaluationServiceImpl implements GenerationEvaluationServ
         }
         FrozenEvaluationSource frozenSource;
         try {
-            frozenSource = freezeSource(generation, scene);
+            JsonNode original = basisSnapshot(report.getSourceSnapshotJson());
+            boolean reflection = original != null && !original.has("generationVersion") && original.has("hardConstraints");
+            String content = generation.getGeneratedContent();
+            if (reflection && Integer.valueOf(1).equals(report.getRevisionAttempt())
+                    && STATUS_RUNNING.equals(generation.getGenerationStatus()) && !Objects.equals(hash(content), report.getContentHash())) {
+                BoundedChapterRevisionEntity revision = pendingRevision(generation.getId());
+                if (revision == null) {
+                    return false;
+                }
+                content = revision.getRevisedContent();
+            }
+            frozenSource = freezeSource(generation, scene, content, reflection);
+            if (report.getEvaluatorVersion() != null && !EVALUATOR_VERSION.equals(report.getEvaluatorVersion())) {
+                var legacy = (com.fasterxml.jackson.databind.node.ObjectNode) basisSnapshot(frozenSource.sourceJson());
+                legacy.remove("hardConstraints");
+                frozenSource = new FrozenEvaluationSource(json(legacy), frozenSource.contextSnapshotId());
+            }
         } catch (BusinessException exception) {
             return false;
         }
@@ -875,7 +965,7 @@ public class GenerationEvaluationServiceImpl implements GenerationEvaluationServ
             throw new BusinessException(ErrorCode.INTERNAL_ERROR, "章节生成依据快照无法读取", exception);
         }
         return new EvaluationBindings(
-                hash(generation.getGeneratedContent() == null ? "" : generation.getGeneratedContent()),
+                basisSnapshot(source).path("generationContentHash").asText(),
                 briefFingerprint,
                 hash(source));
     }

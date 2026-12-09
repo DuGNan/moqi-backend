@@ -118,6 +118,29 @@ class ProseGenerationTargetTransactionTest {
     }
 
     @Test
+    void humanReflectionPreservesFormalTextAndPromotedCandidateLinksRevision() {
+        var revision = new com.dugnan.moqi.chapter.entity.BoundedChapterRevisionEntity();
+        revision.setId(70L);
+        revision.setTriggerMode("auto_reflection");
+        revision.setRevisionStatus("needs_human");
+        ChapterGenerationEntity formal = create("replace_current", "formal:423", 0, "");
+        jdbc.update("UPDATE chapter_generations SET generation_status='preview', generated_content='初稿' WHERE id=?",
+                formal.getId());
+        transaction.executeWithoutResult(status -> service.complete(formal, revision));
+        assertThat(chapters.selectById(423L).getContent()).isEmpty();
+        assertThat(generations.selectById(formal.getId()).getWritebackStatus()).isEqualTo("conflict");
+        ChapterGenerationEntity candidate = create("new_candidate", "formal:423", 0, "");
+        revision.setResultGenerationId(candidate.getId());
+        revision.setRevisionStatus("candidate_ready");
+        jdbc.update("UPDATE chapter_generations SET generation_status='preview', generated_content='修补稿' WHERE id=?",
+                candidate.getId());
+        transaction.executeWithoutResult(status -> service.complete(candidate, revision));
+        var materialized = candidates.selectById(candidateId(candidate.getTargetObjectId()));
+        assertThat(materialized.getSourceBoundedRevisionId()).isEqualTo(70L);
+        assertThat(materialized.getSourceKind()).isEqualTo("bounded_revision");
+    }
+
+    @Test
     void doesNotOverwriteConcurrentCandidateEdit() {
         ChapterGenerationEntity first = create("new_candidate", "formal:423", 0, "");
         finish(first, "旧稿");
