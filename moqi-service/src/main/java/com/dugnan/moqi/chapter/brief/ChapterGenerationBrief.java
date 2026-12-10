@@ -3,6 +3,8 @@ package com.dugnan.moqi.chapter.brief;
 import java.time.LocalDateTime;
 import java.util.List;
 
+import com.dugnan.moqi.context.PublishedPassageRecall;
+
 /**
  * @author dgn
  * @date 2026-08-14
@@ -32,7 +34,8 @@ public record ChapterGenerationBrief(
         String fingerprint,
         LocalDateTime compiledAt,
         String content,
-        List<HardConstraint> hardConstraints) {
+        List<HardConstraint> hardConstraints,
+        PublishedPassageRecall retrieval) {
 
     public ChapterGenerationBrief(
         int schemaVersion,
@@ -63,6 +66,37 @@ public record ChapterGenerationBrief(
                 stateChanges, characterConstraints, entityExplanations, requiredEndingState,
                 creativeFreedom, prohibitedInventions, sourceRefs, fingerprint, compiledAt, content,
                 List.of());
+    }
+
+    public ChapterGenerationBrief(
+        int schemaVersion,
+        String templateVersion,
+        Long workId,
+        String workTitle,
+        Long chapterId,
+        Integer chapterNo,
+        String chapterTitle,
+        String chapterPurpose,
+        String chapterGoal,
+        String coreConflict,
+        List<String> openingConditions,
+        List<String> readerKnowledge,
+        List<String> eventCausality,
+        List<String> stateChanges,
+        List<String> characterConstraints,
+        List<EntityExplanation> entityExplanations,
+        List<String> requiredEndingState,
+        List<String> creativeFreedom,
+        List<String> prohibitedInventions,
+        List<SourceRef> sourceRefs,
+        String fingerprint,
+        LocalDateTime compiledAt,
+        String content, List<HardConstraint> hardConstraints) {
+        this(schemaVersion, templateVersion, workId, workTitle, chapterId, chapterNo, chapterTitle, chapterPurpose,
+                chapterGoal, coreConflict, openingConditions, readerKnowledge, eventCausality,
+                stateChanges, characterConstraints, entityExplanations, requiredEndingState,
+                creativeFreedom, prohibitedInventions, sourceRefs, fingerprint, compiledAt, content,
+                hardConstraints, null);
     }
 
     /** 冻结的单条硬约束及其来源。 */

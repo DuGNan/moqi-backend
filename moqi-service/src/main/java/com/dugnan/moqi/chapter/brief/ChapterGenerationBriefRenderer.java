@@ -6,6 +6,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
 import com.dugnan.moqi.chapter.brief.ChapterGenerationBrief.EntityExplanation;
+import com.dugnan.moqi.context.PublishedPassageRecall.Passage;
 
 /**
  * @author dgn
@@ -28,6 +29,14 @@ public class ChapterGenerationBriefRenderer {
                 .map(item -> "【" + item.categoryLabel() + "】" + item.requirement() + "（依据：" + item.sourceSummary() + "）")
                 .toList());
         section(text, "## P0｜开场条件", brief.openingConditions());
+        if (brief.retrieval() != null) {
+            List<String> passages = brief.retrieval().top5().stream()
+                    .filter(hit -> brief.openingConditions().stream().noneMatch(value -> value.contains(hit.text())))
+                    .map(Passage::citedText).toList();
+            if (!passages.isEmpty()) {
+                section(text, "## 相关已发布正文（以所标章节当时的状态为准）", passages);
+            }
+        }
         section(text, "## P0｜读者必须知道", brief.readerKnowledge());
         section(text, "## P0｜事件因果与推进", brief.eventCausality());
         section(text, "## P0｜必须发生的状态变化", brief.stateChanges());

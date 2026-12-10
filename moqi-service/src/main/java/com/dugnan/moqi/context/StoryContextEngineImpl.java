@@ -71,6 +71,7 @@ public class StoryContextEngineImpl implements StoryContextEngine, StoryContextS
     private static final int MAX_VERSION_INSERT_RETRIES = 3;
     private static final String DECISIONS_FIELD = "decisions";
     private static final String CHAPTER_TASK_FIELD = "chapterTask";
+    private static final String JSON_OBJECT_PREFIX = "{";
     private static final String STATUS_CONFIRMED = "confirmed";
     private static final String STATUS_CANDIDATE = "candidate";
     private static final String STATUS_REJECTED = "rejected";
@@ -89,6 +90,7 @@ public class StoryContextEngineImpl implements StoryContextEngine, StoryContextS
     private final StoryContextSnapshotMapper snapshotMapper;
     private final TokenEstimator tokenEstimator;
     private final ObjectMapper objectMapper;
+    private final PublishedPassageRetriever passageRetriever;
 
     /**
      * 创建故事上下文引擎。
@@ -106,6 +108,7 @@ public class StoryContextEngineImpl implements StoryContextEngine, StoryContextS
      * @param snapshotMapper 上下文快照数据访问对象
      * @param tokenEstimator token 估算器
      * @param objectMapper JSON 映射器
+     * @param passageRetriever 正式正文片段召回服务
      */
     public StoryContextEngineImpl(
             WorkMapper workMapper,
@@ -120,7 +123,8 @@ public class StoryContextEngineImpl implements StoryContextEngine, StoryContextS
             ChapterConversationMessageMapper messageMapper,
             StoryContextSnapshotMapper snapshotMapper,
             TokenEstimator tokenEstimator,
-            ObjectMapper objectMapper) {
+            ObjectMapper objectMapper,
+            PublishedPassageRetriever passageRetriever) {
         this.workMapper = workMapper;
         this.chapterMapper = chapterMapper;
         this.briefMapper = briefMapper;
@@ -134,6 +138,7 @@ public class StoryContextEngineImpl implements StoryContextEngine, StoryContextS
         this.snapshotMapper = snapshotMapper;
         this.tokenEstimator = tokenEstimator;
         this.objectMapper = objectMapper;
+        this.passageRetriever = passageRetriever;
     }
 
     @Override
@@ -148,8 +153,9 @@ public class StoryContextEngineImpl implements StoryContextEngine, StoryContextS
         validateConversationScope(conversation, command, chapter);
         validateCurrentMessage(command, conversation, chapter);
 
-        List<Candidate> candidates = collectCandidates(command, work, chapter, conversation);
-        Selection selection = select(command, candidates);
+        List<Candidate> candidates = new ArrayList<>();
+        PublishedPassageRecall recall = collectCandidates(command, work, chapter, conversation, candidates);
+        Selection selection = select(command, candidates, recall);
         String canonical = canonicalContent(command, selection);
         String hash = sha256(canonical);
         String scopeKey = scopeKey(command);
@@ -209,12 +215,12 @@ public class StoryContextEngineImpl implements StoryContextEngine, StoryContextS
         return snapshot(entity);
     }
 
-    private List<Candidate> collectCandidates(
+    private PublishedPassageRecall collectCandidates(
             StoryContextBuildCommand command,
             WorkEntity work,
             ChapterEntity chapter,
-            ChapterConversationEntity conversation) {
-        List<Candidate> candidates = new ArrayList<>();
+            ChapterConversationEntity conversation, List<Candidate> candidates) {
+        PublishedPassageRecall recall = null;
         add(candidates, StoryContextSourceType.SYSTEM_RULE, "system-v1", "SYSTEM", SYSTEM_RULE,
                 true, 1000, 0, null, null, Category.STRUCTURE);
         if (StringUtils.hasText(command.taskInstruction())) {
@@ -232,7 +238,19 @@ public class StoryContextEngineImpl implements StoryContextEngine, StoryContextS
             if (command.discussionFocus() == null) {
                 addBrief(candidates, command, chapter);
             }
-            addOutline(candidates, command, chapter);
+            String outline = addOutline(candidates, command, chapter);
+            boolean recallProfile = command.profile() == StoryContextProfile.CHAPTER_DISCUSSION
+                    || command.profile() == StoryContextProfile.SCENE_PLANNING;
+            if (chapter.getChapterNo() != null && recallProfile) {
+                String query = command.profile() == StoryContextProfile.SCENE_PLANNING
+                        ? planningQuery(outline) : command.currentInput();
+                recall = passageRetriever.retrieve(work.getId(), chapter.getChapterNo(), query);
+                for (PublishedPassageRecall.Passage hit : recall.top5()) {
+                    add(candidates, StoryContextSourceType.PUBLISHED_PASSAGE, hit.sourceId(), "SYSTEM",
+                            hit.citedText(), false, 810 - hit.rank(), 275 + hit.rank(), hit.revisionNo(), null,
+                            Category.KNOWLEDGE);
+                }
+            }
             if (command.profile() != StoryContextProfile.PROSE_DISCUSSION
                     && StringUtils.hasText(chapter.getContent())) {
                 add(candidates, StoryContextSourceType.CHAPTER_CONTENT, id(chapter.getId()), "SYSTEM",
@@ -257,7 +275,7 @@ public class StoryContextEngineImpl implements StoryContextEngine, StoryContextS
             add(candidates, StoryContextSourceType.USER_INPUT, id(command.currentMessageId()), "USER",
                     command.currentInput(), true, 1000, 500, null, null, Category.CURRENT);
         }
-        return candidates;
+        return recall;
     }
 
     /**
@@ -392,7 +410,7 @@ public class StoryContextEngineImpl implements StoryContextEngine, StoryContextS
         }
     }
 
-    private void addOutline(List<Candidate> candidates, StoryContextBuildCommand command, ChapterEntity chapter) {
+    private String addOutline(List<Candidate> candidates, StoryContextBuildCommand command, ChapterEntity chapter) {
         List<ChapterOutlineEntity> outlines = outlineMapper.selectList(new LambdaQueryWrapper<ChapterOutlineEntity>()
                 .eq(ChapterOutlineEntity::getChapterId, chapter.getId())
                 .eq(ChapterOutlineEntity::getDeleted, 0)
@@ -402,9 +420,11 @@ public class StoryContextEngineImpl implements StoryContextEngine, StoryContextS
                 .last("LIMIT 1"));
         if (!outlines.isEmpty()) {
             ChapterOutlineEntity outline = outlines.get(0);
-            String outlineContent = command.profile() == StoryContextProfile.PROSE_DISCUSSION
-                    ? ModelVisibleStructuredContent.render(objectMapper, outline.getOutlineContent())
-                    : outline.getOutlineContent();
+            String outlineContent = switch (command.profile()) {
+                case CHAPTER_DISCUSSION, SCENE_PLANNING, PROSE_DISCUSSION ->
+                        ModelVisibleStructuredContent.render(objectMapper, outline.getOutlineContent());
+                default -> outline.getOutlineContent();
+            };
             if (command.profile() == StoryContextProfile.PROSE_DISCUSSION) {
                 Set<String> included = candidates.stream().filter(item -> item.sourceType() == StoryContextSourceType.CHAPTER_BRIEF)
                         .flatMap(item -> item.content().lines()).map(this::constraintValue).collect(Collectors.toSet());
@@ -414,6 +434,23 @@ public class StoryContextEngineImpl implements StoryContextEngine, StoryContextS
             add(candidates, StoryContextSourceType.CHAPTER_OUTLINE, id(outline.getId()), "SYSTEM",
                     outlineContent, false, "confirmed".equals(outline.getOutlineStatus()) ? 900 : 650, 110,
                     outline.getVersion() + ":" + outline.getRevision(), outline.getGmtModified(), Category.STRUCTURE);
+            return outline.getOutlineContent();
+        }
+        return "";
+    }
+
+    String planningQuery(String outline) {
+        if (!StringUtils.hasText(outline) || !outline.stripLeading().startsWith(JSON_OBJECT_PREFIX)) {
+            return outline;
+        }
+        try {
+            JsonNode root = objectMapper.readTree(outline);
+            String goal = root.path("chapterGoal").asText(root.path("goal").asText(""));
+            return String.join("\n", goal, root.path("chapterPurpose").asText(""),
+                    root.path("coreConflict").asText(""));
+        } catch (JsonProcessingException legacyText) {
+            // 旧版章纲允许以大括号起始的自由文本，继续沿用作者正文作为检索输入。
+            return outline;
         }
     }
 
@@ -589,7 +626,8 @@ public class StoryContextEngineImpl implements StoryContextEngine, StoryContextS
                 : content;
     }
 
-    private Selection select(StoryContextBuildCommand command, List<Candidate> candidates) {
+    private Selection select(StoryContextBuildCommand command, List<Candidate> candidates,
+            PublishedPassageRecall recall) {
         Map<String, Candidate> sourceDeduplicated = candidates.stream()
                 .collect(Collectors.toMap(Candidate::dedupeKey, Function.identity(), this::prefer, LinkedHashMap::new));
         List<Candidate> unique = new ArrayList<>(sourceDeduplicated.values());
@@ -619,7 +657,8 @@ public class StoryContextEngineImpl implements StoryContextEngine, StoryContextS
         selectRemaining(optional, selected, decisions, budget);
         selected.sort(byOrder());
         List<StoryContextItem> items = selected.stream().map(Candidate::item).toList();
-        return new Selection(items, decisions, items.stream().mapToInt(StoryContextItem::selectedTokenEstimate).sum());
+        return new Selection(items, decisions, items.stream().mapToInt(StoryContextItem::selectedTokenEstimate).sum(),
+                recall);
     }
 
     private int selectByCategory(
@@ -872,6 +911,7 @@ public class StoryContextEngineImpl implements StoryContextEngine, StoryContextS
         return switch (sourceType) {
             case WORK_METADATA -> "【当前作品】";
             case CHAPTER_CONTENT -> "【当前章节正文】";
+            case PUBLISHED_PASSAGE -> "【已发布正文节选，按所标章节理解当时的状态】";
             case CHAPTER_SUMMARY, CHAPTER_KEY_EVENT -> "【相关章节资料】";
             case CHAPTER_BRIEF, CHAPTER_OUTLINE, SETTING_ENTRY, FORESHADOWING -> "【当前有效的作品资料】";
             case CHAPTER_GENERATION_BRIEF -> "【当前章节生成依据】";
@@ -970,6 +1010,9 @@ public class StoryContextEngineImpl implements StoryContextEngine, StoryContextS
         canonical.put("outputReserveTokens", command.outputReserveTokens());
         canonical.put("items", selection.items());
         canonical.put("decisions", selection.decisions());
+        if (selection.retrieval() != null) {
+            canonical.put("retrieval", selection.retrieval());
+        }
         try {
             return objectMapper.writeValueAsString(canonical);
         } catch (JsonProcessingException exception) {
@@ -978,7 +1021,12 @@ public class StoryContextEngineImpl implements StoryContextEngine, StoryContextS
     }
 
     private String snapshotJson(Selection selection) {
-        Map<String, Object> payload = Map.of("items", selection.items(), "decisions", selection.decisions());
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("items", selection.items());
+        payload.put("decisions", selection.decisions());
+        if (selection.retrieval() != null) {
+            payload.put("retrieval", selection.retrieval());
+        }
         try {
             return objectMapper.writeValueAsString(payload);
         } catch (JsonProcessingException exception) {
@@ -1184,11 +1232,13 @@ public class StoryContextEngineImpl implements StoryContextEngine, StoryContextS
     private record Selection(
             List<StoryContextItem> items,
             List<StoryContextSelectionDecision> decisions,
-            int estimatedTokens) {
+            int estimatedTokens,
+            PublishedPassageRecall retrieval) {
     }
 
     private record SnapshotPayload(
             List<StoryContextItem> items,
-            List<StoryContextSelectionDecision> decisions) {
+            List<StoryContextSelectionDecision> decisions,
+            PublishedPassageRecall retrieval) {
     }
 }

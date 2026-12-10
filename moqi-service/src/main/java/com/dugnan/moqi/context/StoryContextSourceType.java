@@ -35,6 +35,8 @@ public enum StoryContextSourceType {
     CHAPTER_KEY_EVENT,
     /** 章节正文。 */
     CHAPTER_CONTENT,
+    /** 来自当前发布映射的带章节、版本与位置的正式正文片段。 */
+    PUBLISHED_PASSAGE,
     /** 已发布场景规划叶子节点。 */
     SCENE_PLAN,
     /** 同一生成批次已完成的前序场景候选。 */

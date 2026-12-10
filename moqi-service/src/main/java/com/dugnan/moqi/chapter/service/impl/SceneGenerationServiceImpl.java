@@ -471,6 +471,9 @@ public class SceneGenerationServiceImpl implements SceneGenerationService {
         snapshot.put("prohibitedInventions", brief.prohibitedInventions());
         snapshot.put("hardConstraints", brief.hardConstraints());
         snapshot.put("sourceRefs", brief.sourceRefs());
+        if (brief.retrieval() != null) {
+            snapshot.put("retrieval", brief.retrieval());
+        }
         snapshot.put("fingerprint", brief.fingerprint());
         snapshot.put("compiledAt", brief.compiledAt().toString());
         snapshot.put("content", brief.content());

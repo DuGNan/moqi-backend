@@ -19,6 +19,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
+import org.mockito.ArgumentCaptor;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import com.dugnan.moqi.chapter.entity.ChapterBriefEntity;
@@ -37,20 +38,23 @@ import com.dugnan.moqi.common.exception.BusinessException;
 import com.dugnan.moqi.context.entity.StoryContextSnapshotEntity;
 import com.dugnan.moqi.context.mapper.StoryContextSnapshotMapper;
 import com.dugnan.moqi.knowledge.entity.ChapterSummaryEntity;
+import com.dugnan.moqi.knowledge.entity.SettingEntryEntity;
 import com.dugnan.moqi.knowledge.mapper.ChapterKeyEventMapper;
 import com.dugnan.moqi.knowledge.mapper.ChapterSummaryMapper;
 import com.dugnan.moqi.knowledge.mapper.ForeshadowingItemMapper;
 import com.dugnan.moqi.knowledge.mapper.SettingEntryMapper;
-import com.dugnan.moqi.knowledge.entity.SettingEntryEntity;
+import com.dugnan.moqi.llm.LlmOptions;
+import com.dugnan.moqi.llm.LlmRequest;
+import com.dugnan.moqi.llm.LlmResponseFormat;
+import com.dugnan.moqi.llm.LlmRole;
+import com.dugnan.moqi.release.mapper.PublishedPassageMapper.Hit;
+import com.dugnan.moqi.release.mapper.PublishedPassageMapper;
 import com.dugnan.moqi.work.entity.ChapterEntity;
+import com.dugnan.moqi.work.entity.ChapterOutlineEntity;
 import com.dugnan.moqi.work.entity.WorkEntity;
 import com.dugnan.moqi.work.mapper.ChapterMapper;
 import com.dugnan.moqi.work.mapper.ChapterOutlineQueryMapper;
 import com.dugnan.moqi.work.mapper.WorkMapper;
-import com.dugnan.moqi.llm.LlmRole;
-import com.dugnan.moqi.llm.LlmOptions;
-import com.dugnan.moqi.llm.LlmRequest;
-import com.dugnan.moqi.llm.LlmResponseFormat;
 
 /**
  * @author dgn
@@ -82,6 +86,8 @@ class StoryContextEngineImplTest {
     private ChapterConversationMessageMapper messageMapper;
     @Mock
     private StoryContextSnapshotMapper snapshotMapper;
+    @Mock
+    private PublishedPassageMapper passageMapper;
 
     private StoryContextEngineImpl engine;
 
@@ -90,7 +96,8 @@ class StoryContextEngineImplTest {
         engine = new StoryContextEngineImpl(
                 workMapper, chapterMapper, briefMapper, outlineMapper, settingMapper,
                 foreshadowingMapper, summaryMapper, eventMapper, conversationMapper,
-                messageMapper, snapshotMapper, new ConservativeTokenEstimator(), new ObjectMapper());
+                messageMapper, snapshotMapper, new ConservativeTokenEstimator(), new ObjectMapper(),
+                new PublishedPassageRetriever(passageMapper, new ObjectMapper()));
         lenient().when(briefMapper.selectList(any())).thenReturn(List.of());
         lenient().when(outlineMapper.selectList(any())).thenReturn(List.of());
         lenient().when(settingMapper.selectList(any())).thenReturn(List.of());
@@ -106,6 +113,14 @@ class StoryContextEngineImplTest {
             entity.setGmtCreate(LocalDateTime.now());
             return 1;
         });
+    }
+
+    @Test
+    void planningReadsAuthorGoalAndKeepsLegacyFreeText() {
+        String legacy = "{灯塔归来} 人物在雨夜更换凭据。";
+        assertThat(engine.planningQuery(legacy)).isEqualTo(legacy);
+        assertThat(engine.planningQuery("{\"chapterGoal\":\"等候凭据\",\"chapterPurpose\":\"夜班\"}"))
+                .contains("等候凭据", "夜班").doesNotContain("chapterGoal");
     }
 
     @Test
@@ -145,6 +160,64 @@ class StoryContextEngineImplTest {
                     assertThat(item.content()).startsWith("【当前作品】作品：墨契");
                     assertThat(item.content()).doesNotContain("作者已经明确确定");
                 });
+    }
+
+    @Test
+    void scenePlanningRetrievesUsingConfirmedOutlineAndRendersCitedProse() throws Exception {
+        WorkEntity work = new WorkEntity();
+        work.setId(1L);
+        ChapterEntity chapter = chapter(2L, 1L);
+        chapter.setChapterNo(8);
+        ChapterOutlineEntity outline = new ChapterOutlineEntity();
+        outline.setId(3L);
+        outline.setOutlineStatus("confirmed");
+        outline.setOutlineContent("{\"goal\":\"收回钥匙\",\"chapterPurpose\":\"交接\",\"coreConflict\":\"停航\"}");
+        when(workMapper.selectById(1L)).thenReturn(work);
+        when(chapterMapper.selectById(2L)).thenReturn(chapter);
+        when(outlineMapper.selectList(any())).thenReturn(List.of(outline));
+        var hit = new Hit(4, 1, 11, 2, 12, 1, 0, 6, "钥匙在窗台。", 4);
+        when(passageMapper.search(org.mockito.ArgumentMatchers.eq(1L), org.mockito.ArgumentMatchers.eq(8),
+                any(), any())).thenReturn(List.of(hit));
+        var snapshot = engine.build(new StoryContextBuildCommand(StoryContextProfile.SCENE_PLANNING,
+                1L, 2L, null, null, "规划场景", "生成候选", null, 4096, 512));
+        assertThat(snapshot.toMessages()).anyMatch(message -> message.content()
+                .contains("【已发布正文节选，按所标章节理解当时的状态】第2章第1版：钥匙在窗台。"))
+                .noneMatch(message -> message.content().contains("{") || message.content().contains("PUBLISHED_PASSAGE"));
+        var saved = ArgumentCaptor.forClass(StoryContextSnapshotEntity.class);
+        org.mockito.Mockito.verify(snapshotMapper).insert(saved.capture());
+        var json = new ObjectMapper().readTree(saved.getValue().getSnapshotJson());
+        assertThat(json.at("/retrieval/query").asText()).isEqualTo("收回钥匙\n交接\n停航");
+    }
+
+    @Test
+    void frozenRankingSurvivesWhenBudgetDropsEntirePassage() throws Exception {
+        WorkEntity work = new WorkEntity();
+        work.setId(1L);
+        work.setTitle("海港");
+        ChapterEntity chapter = chapter(2L, 1L);
+        chapter.setChapterNo(15);
+        when(workMapper.selectById(1L)).thenReturn(work);
+        when(chapterMapper.selectById(2L)).thenReturn(chapter);
+        String passage = "守塔人收起了黄铜钥匙。".repeat(20);
+        Hit hit = new Hit(7L, 1L, 9L, 3, 22L, 2, 0, passage.length(), passage, 14);
+        when(passageMapper.search(org.mockito.ArgumentMatchers.eq(1L), org.mockito.ArgumentMatchers.eq(15),
+                any(), any())).thenReturn(List.of(hit));
+
+        StoryContextSnapshot small = engine.build(new StoryContextBuildCommand(StoryContextProfile.CHAPTER_DISCUSSION,
+                1L, 2L, null, null, "回答问题", "谁拿着钥匙？", null, 96, 48));
+        StoryContextSnapshot large = engine.build(new StoryContextBuildCommand(StoryContextProfile.CHAPTER_DISCUSSION,
+                1L, 2L, null, null, "回答问题", "谁拿着钥匙？", null, 4096, 512));
+
+        assertThat(small.toMessages()).noneMatch(message -> message.content().contains(passage));
+        assertThat(large.toMessages()).anyMatch(message -> message.content().contains("第3章第2版：" + passage));
+        ArgumentCaptor<StoryContextSnapshotEntity> saved = ArgumentCaptor.forClass(StoryContextSnapshotEntity.class);
+        org.mockito.Mockito.verify(snapshotMapper, org.mockito.Mockito.times(2)).insert(saved.capture());
+        for (StoryContextSnapshotEntity row : saved.getAllValues()) {
+            var json = new ObjectMapper().readTree(row.getSnapshotJson());
+            assertThat(json.at("/retrieval/top5/0/text").asText()).isEqualTo(passage);
+            assertThat(json.at("/retrieval/top5/0/revisionId").asLong()).isEqualTo(22L);
+            assertThat(json.at("/retrieval/top5/0/rank").asInt()).isOne();
+        }
     }
 
     @Test
