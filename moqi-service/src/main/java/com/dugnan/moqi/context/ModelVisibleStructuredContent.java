@@ -34,6 +34,7 @@ public final class ModelVisibleStructuredContent {
             Map.entry("quote", "作者原话"),
             Map.entry("prompt", "对应问题"),
             Map.entry("goal", "目标"),
+            Map.entry("chapterGoal", "章节目标"),
             Map.entry("beats", "必须事件"),
             Map.entry("summary", "事件说明"),
             Map.entry("scenes", "场景安排"),

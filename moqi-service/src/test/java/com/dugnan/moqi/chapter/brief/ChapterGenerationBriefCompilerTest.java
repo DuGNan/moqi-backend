@@ -1,6 +1,10 @@
 package com.dugnan.moqi.chapter.brief;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.when;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -13,11 +17,15 @@ import com.dugnan.moqi.chapter.brief.ChapterGenerationBrief.SourceRef;
 import com.dugnan.moqi.chapter.brief.ChapterGenerationBriefSource.ConsensusSource;
 import com.dugnan.moqi.chapter.entitycard.GenerationEntityCard;
 import com.dugnan.moqi.chapter.entitycard.GenerationEntityCardRenderer;
-import com.dugnan.moqi.chapter.outline.OutlineCandidateContent;
 import com.dugnan.moqi.chapter.outline.OutlineCandidateContent.Beat;
+import com.dugnan.moqi.chapter.outline.OutlineCandidateContent;
+import com.dugnan.moqi.context.PublishedPassageRetriever;
 import com.dugnan.moqi.planning.PlanningModels.PlanReference;
 import com.dugnan.moqi.planning.PlanningModels.ScenePlanContent;
 import com.dugnan.moqi.planning.PlanningModels.ScenePlanView;
+import com.dugnan.moqi.release.mapper.PublishedPassageMapper.Anchor;
+import com.dugnan.moqi.release.mapper.PublishedPassageMapper.Hit;
+import com.dugnan.moqi.release.mapper.PublishedPassageMapper;
 
 /**
  * @author dgn
@@ -26,8 +34,25 @@ import com.dugnan.moqi.planning.PlanningModels.ScenePlanView;
  */
 class ChapterGenerationBriefCompilerTest {
 
+    private final PublishedPassageMapper passageMapper = mock(PublishedPassageMapper.class);
     private final ChapterGenerationBriefCompiler compiler = new ChapterGenerationBriefCompiler(
-            new ChapterGenerationBriefFingerprint(new ObjectMapper()), new ChapterGenerationBriefRenderer());
+            new ChapterGenerationBriefFingerprint(new ObjectMapper()), new ChapterGenerationBriefRenderer(),
+            new PublishedPassageRetriever(passageMapper, new ObjectMapper()));
+
+    @Test
+    void proseInputAndFingerprintFollowTheRankedRevision() {
+        var source = source("守塔人取钥匙");
+        Hit original = new Hit(10, source.workId(), 30, 1, 40, 1, 0, 6, "钥匙在窗台。", 4);
+        Hit replacement = new Hit(11, source.workId(), 30, 1, 41, 2, 0, 6, "钥匙在柜里。", 4);
+        when(passageMapper.search(eq(source.workId()), eq(source.chapterNo()), anyString(), anyString()))
+                .thenReturn(List.of(original), List.of(replacement));
+        var first = compiler.compile(source);
+        var second = compiler.compile(source);
+        assertThat(first.retrieval().top5().get(0).revisionId()).isEqualTo(40);
+        assertThat(first.content()).contains("第1章第1版：钥匙在窗台。");
+        assertThat(second.content()).contains("第1章第2版：钥匙在柜里。").doesNotContain("钥匙在窗台。");
+        assertThat(second.fingerprint()).isNotEqualTo(first.fingerprint());
+    }
 
     @Test
     void keepsContentAndFingerprintStableWhenOnlyCompileTimeChanges() {
@@ -42,7 +67,7 @@ class ChapterGenerationBriefCompilerTest {
                 .contains("林风（人物）：舰桥值班员，只知道备用电源失效", "当前状态：受伤",
                         "角色认知边界：不知道内鬼身份", "禁止推断：不得补造军衔")
                 .doesNotContain("\"sceneKey\"", "{");
-        assertThat(first.templateVersion()).isEqualTo("chapter-generation-brief-v3-hard-constraints");
+        assertThat(first.templateVersion()).isEqualTo("chapter-generation-brief-v4-passage-recall");
         assertThat(first.hardConstraints()).extracting(ChapterGenerationBrief.HardConstraint::category)
                 .containsSubsequence("author_decision", "previous_commitment_or_time", "entity_identity_or_life",
                         "key_discovery_or_outcome", "epistemic_or_prohibition_boundary");
@@ -54,12 +79,41 @@ class ChapterGenerationBriefCompilerTest {
     }
 
     @Test
+    void retainsOpeningExcerptInFrozenRankingButRendersItOnlyOnce() {
+        var source = source("守塔人取钥匙");
+        String withoutPassages = compiler.compile(source).content();
+        var ending = source.previousChapterEnding();
+        var hit = new Hit(10, 1, 30, 1, 40, 1, 0, ending.length(), ending, 4);
+        when(passageMapper.search(eq(1L), eq(2), anyString(), anyString())).thenReturn(List.of(hit));
+        var brief = compiler.compile(source);
+        assertThat(brief.retrieval().top5()).hasSize(1);
+        assertThat(brief.content()).isEqualTo(withoutPassages).contains(ending).doesNotContain("## 相关已发布正文");
+    }
+
+    @Test
     void readsFrozenLegacyBriefWithNoChecklist() throws Exception {
         var legacy = new ObjectMapper().readValue(
                 "{\"templateVersion\":\"chapter-generation-brief-v2-entity-cards\",\"content\":\"原冻结正文说明\"}",
                 ChapterGenerationBrief.class);
         assertThat(legacy.hardConstraints()).isEmpty();
         assertThat(legacy.content()).isEqualTo("原冻结正文说明");
+    }
+
+    @Test
+    void freezesSupplementalCastEvidenceWithItsSourceAndEffectiveProse() {
+        var source = source("清点物资");
+        when(passageMapper.anchors(eq(1L), eq(1), eq("[\"林风\"]"), anyString(), eq(1), anyString()))
+                .thenReturn(List.of(new Anchor(10, "林风", 1)));
+        Hit prior = new Hit(10, 1, 30, 1, 40, 1, 5, 14, "林风只能辨认低音。", 1);
+        when(passageMapper.continuity(eq(1L), eq(1), eq(10L), anyString(), anyString(), anyString(),
+                eq("[]"), eq(5))).thenReturn(List.of(prior));
+        var brief = compiler.compile(source);
+        assertThat(brief.retrieval().continuity().basis()).isEqualTo("scene_participants");
+        assertThat(brief.retrieval().continuity().matches().get(0).sourceId()).isEqualTo("40:5");
+        assertThat(brief.retrieval().top5().get(0).text()).isEqualTo(prior.text());
+        assertThat(brief.content()).contains("第1章第1版：林风只能辨认低音。", "硬约束核对清单")
+                .doesNotContain("{", "scene_participants", "sourceId");
+        assertThat(compiler.compile(source).fingerprint()).isEqualTo(brief.fingerprint());
     }
 
     @Test

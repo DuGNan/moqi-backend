@@ -12,6 +12,7 @@ import org.springframework.stereotype.Component;
 
 import com.dugnan.moqi.common.api.ErrorCode;
 import com.dugnan.moqi.common.exception.BusinessException;
+import com.dugnan.moqi.context.PublishedPassageRecall;
 
 /**
  * @author dgn
@@ -28,8 +29,12 @@ public class ChapterGenerationBriefFingerprint {
     }
 
     public String calculate(String templateVersion, ChapterGenerationBriefSource source) {
+        return calculate(templateVersion, source, null);
+    }
+
+    public String calculate(String templateVersion, ChapterGenerationBriefSource source, PublishedPassageRecall recall) {
         try {
-            String canonical = canonicalMapper.writeValueAsString(new FingerprintInput(templateVersion, source));
+            String canonical = canonicalMapper.writeValueAsString(new FingerprintInput(templateVersion, source, recall));
             String normalized = Normalizer.normalize(canonical.replace("\r\n", "\n"), Normalizer.Form.NFC);
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             return HexFormat.of().formatHex(digest.digest(normalized.getBytes(StandardCharsets.UTF_8)));
@@ -40,6 +45,7 @@ public class ChapterGenerationBriefFingerprint {
         }
     }
 
-    private record FingerprintInput(String templateVersion, ChapterGenerationBriefSource source) {
+    private record FingerprintInput(String templateVersion, ChapterGenerationBriefSource source,
+            PublishedPassageRecall retrieval) {
     }
 }
