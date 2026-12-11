@@ -12,6 +12,7 @@ import java.util.stream.Collectors;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import com.dugnan.moqi.common.api.ErrorCode;
@@ -36,6 +37,7 @@ public class PublishedPassageRetriever {
     private static final int TERM_LIMIT = 160;
     private static final int WORD_LIMIT = 32;
     private static final int TOP_LIMIT = 5;
+    private static final int CANDIDATE_POOL_LIMIT = 20;
     private static final int CAST_LIMIT = 3;
     private static final int CUE_LIMIT = 24;
     private static final int INFERRED_SUPPORT = 2;
@@ -55,68 +57,128 @@ public class PublishedPassageRetriever {
     private final PublishedPassageMapper mapper;
     private final ObjectMapper json;
 
+    private final SemanticPassageIndex semanticIndex;
+
     public PublishedPassageRetriever(PublishedPassageMapper mapper, ObjectMapper json) {
+        this(mapper, json, SemanticPassageIndex.noop());
+    }
+
+    @Autowired
+    public PublishedPassageRetriever(PublishedPassageMapper mapper, ObjectMapper json, SemanticPassageIndex index) {
+        this.semanticIndex = index;
         this.mapper = mapper;
         this.json = json;
     }
 
     public PublishedPassageRecall retrieve(long workId, int chapterNo, String input) {
-        String query = bounded(input == null ? "" : input.strip());
-        List<String> terms = terms(query);
-        List<Passage> ranked = new ArrayList<>();
-        if (!terms.isEmpty()) {
-            for (Hit hit : mapper.search(workId, chapterNo, json(terms), expression(terms))) {
-                ranked.add(passage(ranked.size() + 1, hit.score(), hit));
-            }
-        }
-        return new PublishedPassageRecall(STRATEGY, query, ranked);
+        return retrieve(workId, chapterNo, input, List.of(), null, false);
     }
 
     public PublishedPassageRecall retrieveForGeneration(long workId, int chapterNo, String input,
             List<String> participants, String previousEnding) {
-        PublishedPassageRecall direct = retrieve(workId, chapterNo, input);
-        if (direct.top5().size() == TOP_LIMIT || chapterNo <= 1 || direct.query().isBlank()) {
+        return retrieve(workId, chapterNo, input, participants, endingTail(previousEnding), true);
+    }
+
+    private PublishedPassageRecall retrieve(long workId, int chapterNo, String input, List<String> participants,
+            String ending, boolean generation) {
+        String query = bounded(input == null ? "" : input.strip());
+        List<String> words = terms(query);
+        List<Passage> lexical = new ArrayList<>();
+        if (!words.isEmpty()) {
+            for (Hit hit : mapper.searchTop(workId, chapterNo, json(words), expression(words), CANDIDATE_POOL_LIMIT)) {
+                lexical.add(passage(lexical.size() + 1, hit.score(), hit));
+            }
+        }
+        var direct = new PublishedPassageRecall(STRATEGY, query, lexical.stream().limit(TOP_LIMIT).toList());
+        if (query.isBlank()) {
             return direct;
         }
-        String ending = endingTail(previousEnding);
-        List<String> names = participants.stream().filter(this::eligibleName).distinct().toList();
-        boolean infer = names.isEmpty();
-        if (infer && !PERSONAL_REFERENCE.matcher(direct.query()).find()) {
+        List<String> participantsInScene = participants.stream().filter(this::eligibleName).distinct().toList();
+        List<Anchor> anchors = generation ? verifiedAnchors(workId, chapterNo, direct, ending, participantsInScene)
+                : List.of();
+        List<String> names = anchors.stream().map(Anchor::term).toList();
+        boolean enhance = !names.isEmpty()
+                && (PERSONAL_REFERENCE.matcher(query).find() || names.stream().noneMatch(query::contains));
+        String semanticQuery = enhance ? String.join(" ", names) + "\n" + query : query;
+        var semantic = semanticIndex.search(workId, chapterNo, semanticQuery);
+        String basis = participantsInScene.isEmpty() ? "previous_ending_recurring_subjects" : "scene_participants";
+        if (sameRelease(workId, semantic, anchors, lexical)) {
+            return hybrid(workId, chapterNo, query, lexical, semantic, names, anchors, ending, basis);
+        }
+        return lexicalFallback(workId, chapterNo, direct, names, anchors, ending, basis);
+    }
+
+    private boolean sameRelease(long workId, SemanticPassageIndex.Result semantic, List<Anchor> anchors,
+            List<Passage> lexical) {
+        if (!semantic.active() || semantic.releaseId() == null) {
+            return false;
+        }
+        long release = semantic.releaseId();
+        boolean anchorMatches = anchors.isEmpty() || anchors.get(0).releaseId() == release;
+        return anchorMatches && semantic.releaseId().equals(mapper.visibleReleaseId(workId))
+                && lexical.stream().allMatch(hit -> hit.releaseId() == release);
+    }
+
+    private PublishedPassageRecall lexicalFallback(long workId, int chapterNo, PublishedPassageRecall direct,
+            List<String> names, List<Anchor> anchors, String ending, String basis) {
+        int slots = TOP_LIMIT - direct.top5().size();
+        if (anchors.isEmpty() || slots == 0) {
             return direct;
         }
-        List<String> cues = infer ? inferredCues(ending) : names;
-        if (cues.isEmpty() || names.size() > CAST_LIMIT) {
-            return direct;
-        }
-        int cutoff = chapterNo - 1;
-        List<Anchor> anchors = distinctAnchors(mapper.anchors(workId, cutoff, json(cues), expression(cues),
-                infer ? INFERRED_SUPPORT : 1, ending));
-        if (anchors.isEmpty() || anchors.size() > CAST_LIMIT) {
-            return direct;
-        }
-        long releaseId = anchors.get(0).releaseId();
-        if (direct.top5().stream().anyMatch(hit -> hit.releaseId() != releaseId)) {
-            return direct;
-        }
-        List<String> terms = anchors.stream().map(Anchor::term).toList();
         List<String> directTexts = direct.top5().stream().map(Passage::text).toList();
-        List<Hit> extra = mapper.continuity(workId, cutoff, releaseId, json(terms), expression(terms), ending,
-                json(directTexts), TOP_LIMIT - directTexts.size());
+        var extra = mapper.continuity(workId, chapterNo - 1, anchors.get(0).releaseId(), json(names),
+                expression(names), ending, json(directTexts), slots);
         if (extra.isEmpty()) {
             return direct;
         }
         List<Passage> ranked = new ArrayList<>(direct.top5());
         List<Match> matches = new ArrayList<>();
         for (Hit hit : extra) {
-            List<String> matched = terms.stream().filter(hit.text()::contains).toList();
+            List<String> matched = names.stream().filter(hit.text()::contains).toList();
             Passage passage = passage(ranked.size() + 1, matched.size(), hit);
             ranked.add(passage);
             matches.add(new Match(passage.rank(), passage.sourceId(), matched));
         }
-        String basis = infer ? "previous_ending_recurring_subjects" : "scene_participants";
-        return new PublishedPassageRecall("release-passage-lexical-continuity-v2", direct.query(), ranked,
-                new Continuity(basis, directTexts.size(), anchors.stream()
-                        .map(anchor -> new Cue(anchor.term(), anchor.chapters())).toList(), matches));
+        var continuity = new Continuity(basis, directTexts.size(), anchors.stream()
+                .map(anchor -> new Cue(anchor.term(), anchor.chapters())).toList(), matches);
+        return new PublishedPassageRecall("release-passage-lexical-continuity-v2", direct.query(), ranked, continuity);
+    }
+
+    private List<Anchor> verifiedAnchors(long workId, int chapterNo, PublishedPassageRecall direct, String ending,
+            List<String> names) {
+        boolean infer = names.isEmpty();
+        boolean missingSubject = infer && !PERSONAL_REFERENCE.matcher(direct.query()).find();
+        if (chapterNo <= 1 || direct.query().isBlank() || names.size() > CAST_LIMIT || missingSubject) {
+            return List.of();
+        }
+        List<String> cues = infer ? inferredCues(ending) : names;
+        if (cues.isEmpty()) {
+            return List.of();
+        }
+        List<Anchor> anchors = distinctAnchors(mapper.anchors(workId, chapterNo - 1, json(cues), expression(cues),
+                infer ? INFERRED_SUPPORT : 1, ending));
+        if (anchors.isEmpty() || anchors.size() > CAST_LIMIT
+                || direct.top5().stream().anyMatch(hit -> hit.releaseId() != anchors.get(0).releaseId())) {
+            return List.of();
+        }
+        return anchors;
+    }
+
+    private PublishedPassageRecall hybrid(long workId, int chapterNo, String query, List<Passage> lexical,
+            SemanticPassageIndex.Result semantic, List<String> names, List<Anchor> anchors, String ending,
+            String basis) {
+        long release = semantic.releaseId();
+        List<Passage> history = anchors.isEmpty() ? List.of() : mapper.continuity(workId, chapterNo - 1,
+                release, json(names), expression(names), ending, "[]", CANDIDATE_POOL_LIMIT).stream()
+                .map(hit -> passage(0, Long.bitCount(hit.score()), hit)).toList();
+        var top = new PassageRankFusion().rank(lexical, semantic.candidates(), history);
+        List<Match> matches = top.stream().filter(hit -> hit.channels().continuityRank() != null)
+                .map(hit -> new Match(hit.rank(), hit.sourceId(), names.stream().filter(hit.text()::contains).toList()))
+                .toList();
+        Continuity continuity = anchors.isEmpty() ? null : new Continuity(basis, lexical.size(),
+                anchors.stream().map(a -> new Cue(a.term(), a.chapters())).toList(), matches);
+        String strategy = history.isEmpty() ? "release-passage-hybrid-rrf-v1" : "release-passage-hybrid-continuity-rrf-v1";
+        return new PublishedPassageRecall(strategy, query, top, continuity, semantic.summary());
     }
 
     private List<String> inferredCues(String ending) {

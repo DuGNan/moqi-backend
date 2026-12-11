@@ -12,6 +12,14 @@ import org.apache.ibatis.annotations.Select;
  */
 public interface PublishedPassageMapper {
 
+    /**
+     * 读取调用方事务所见的当前发布指针，用于核对跨事务计算的语义候选。
+     * @param workId 作品标识
+     * @return 生效发布标识
+     */
+    @Select("SELECT current_story_release_id FROM works WHERE id = #{workId} AND deleted = 0")
+    Long visibleReleaseId(@Param("workId") long workId);
+
     /** 各检索路径共用同一生效发布、作品、章节截点和版本校验。 */
     String RELEASE_JOINS = """
                 FROM works w
@@ -44,6 +52,7 @@ public interface PublishedPassageMapper {
      * @param chapterNo 可见章节号上限
      * @param termJson 用于局部相关度评分的去重词组列表
      * @param expression 由同组词条构成的全文索引查询
+     * @param limit 候选窗口大小
      * @return 按分数和稳定位置排序的修订原文
      */
     @Select("""
@@ -63,10 +72,23 @@ public interface PublishedPassageMapper {
             )
             SELECT releaseId, workId, chapterId, chapterNo, revisionId, revisionNo,
                    startOffset, endOffset, text, score FROM copies WHERE copyNo = 1
-            ORDER BY score DESC, chapterNo DESC, startOffset, revisionId LIMIT 5
+            ORDER BY score DESC, chapterNo DESC, startOffset, revisionId LIMIT #{limit}
             """)
-    List<Hit> search(@Param("workId") long workId, @Param("chapterNo") int chapterNo,
-            @Param("termJson") String termJson, @Param("expression") String expression);
+    List<Hit> searchTop(@Param("workId") long workId, @Param("chapterNo") int chapterNo,
+            @Param("termJson") String termJson, @Param("expression") String expression, @Param("limit") int limit);
+
+    /**
+     * 使用五条窗口的词法基线。
+     *
+     * @param workId 作品标识
+     * @param chapterNo 可见章节截点
+     * @param termJson 词组列表
+     * @param expression 全文索引表达式
+     * @return 前五条段落
+     */
+    default List<Hit> search(long workId, int chapterNo, String termJson, String expression) {
+        return searchTop(workId, chapterNo, termJson, expression, 5);
+    }
 
     /**
      * 在截点内核实参与者或上章称呼的跨章出现次数，排除正式人物卡的重名与别名歧义。

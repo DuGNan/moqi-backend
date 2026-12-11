@@ -1,12 +1,19 @@
 package com.dugnan.moqi.llm;
 
+import java.io.IOException;
+import java.net.URI;
 import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -70,6 +77,10 @@ public class DeepSeekLlmProvider implements LlmProvider {
     private final String model;
     private final Boolean defaultThinking;
     private final boolean embedding;
+    private final Duration embeddingTimeout;
+    private final HttpClient httpClient;
+    private final URI embeddingUri;
+    private final String authorization;
     private final String reasoningEffort;
 
     /**
@@ -78,7 +89,7 @@ public class DeepSeekLlmProvider implements LlmProvider {
      * @param config 供应商运行时配置
      */
     public DeepSeekLlmProvider(LlmProviderRuntimeConfig config) {
-        this(config, CONNECT_TIMEOUT, Boolean.TRUE.equals(config.thinkingEnabled())
+        this(config, CONNECT_TIMEOUT, config.embedding() ? Duration.ofSeconds(15) : Boolean.TRUE.equals(config.thinkingEnabled())
                 ? Duration.ofMinutes(3) : READ_TIMEOUT);
     }
 
@@ -86,7 +97,10 @@ public class DeepSeekLlmProvider implements LlmProvider {
             LlmProviderRuntimeConfig config,
             Duration connectTimeout,
             Duration readTimeout) {
-        HttpClient httpClient = HttpClient.newBuilder().connectTimeout(connectTimeout).build();
+        this.httpClient = HttpClient.newBuilder().connectTimeout(connectTimeout).build();
+        String base = config.baseUrl();
+        this.embeddingUri = URI.create(base + (base.endsWith("/") ? "embeddings" : "/embeddings"));
+        this.authorization = "Bearer " + config.apiKey();
         JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
         requestFactory.setReadTimeout(readTimeout);
         this.restClient = RestClient.builder()
@@ -104,6 +118,7 @@ public class DeepSeekLlmProvider implements LlmProvider {
         this.model = config.model();
         this.defaultThinking = config.thinkingEnabled();
         this.embedding = config.embedding();
+        this.embeddingTimeout = readTimeout;
         this.reasoningEffort = config.reasoningEffort();
     }
 
@@ -201,17 +216,96 @@ public class DeepSeekLlmProvider implements LlmProvider {
     }
 
     private void testEmbeddingConnection() {
+        embed(new LlmEmbeddingRequest(List.of("连接检测")));
+    }
+
+    @Override
+    public LlmEmbeddingResponse embed(LlmEmbeddingRequest request) {
+        if (!embedding) {
+            throw new LlmProviderException(LlmProviderError.UNSUPPORTED_CAPABILITY);
+        }
+        ObjectNode body = OBJECT_MAPPER.createObjectNode();
+        body.put("model", model);
+        body.set("input", OBJECT_MAPPER.valueToTree(request.inputs()));
+        if (request.dimensions() != null) {
+            body.put("dimensions", request.dimensions());
+        }
         try {
-            JsonNode result = restClient.post().uri("/embeddings")
-                    .body(java.util.Map.of("model", model, "input", "连接检测"))
-                    .retrieve().body(JsonNode.class);
-            JsonNode vector = result == null ? null : result.path("data").path(0).path("embedding");
-            if (vector == null || !vector.isArray() || vector.isEmpty() || !vector.get(0).isNumber()) {
-                throw new LlmProviderException(LlmProviderError.INVALID_RESPONSE);
-            }
+            Duration timeout = request.timeout() != null && request.timeout().compareTo(embeddingTimeout) < 0
+                    ? request.timeout() : embeddingTimeout;
+            JsonNode result = sendEmbedding(body, timeout);
+            return embeddingResponse(request, result);
         } catch (RuntimeException exception) {
             throw mapException(exception);
         }
+    }
+
+    private JsonNode sendEmbedding(ObjectNode body, Duration timeout) {
+        HttpRequest request = HttpRequest.newBuilder(embeddingUri).timeout(timeout)
+                .header(HttpHeaders.AUTHORIZATION, authorization)
+                .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                .POST(HttpRequest.BodyPublishers.ofString(body.toString())).build();
+        var pending = httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofByteArray());
+        try {
+            // 限时涵盖响应体传输，不能仅依赖等待响应头的连接超时。
+            HttpResponse<byte[]> response = pending.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
+            if (response.statusCode() >= HttpStatus.BAD_REQUEST.value()) {
+                throw statusError(response.statusCode());
+            }
+            return OBJECT_MAPPER.readTree(response.body());
+        } catch (InterruptedException interrupted) {
+            pending.cancel(true);
+            Thread.currentThread().interrupt();
+            throw new LlmProviderException(LlmProviderError.NETWORK);
+        } catch (TimeoutException expired) {
+            pending.cancel(true);
+            throw new LlmProviderException(LlmProviderError.TIMEOUT);
+        } catch (ExecutionException failure) {
+            throw mapException(failure.getCause());
+        } catch (IOException malformed) {
+            throw new LlmProviderException(LlmProviderError.INVALID_RESPONSE);
+        }
+    }
+
+    private LlmEmbeddingResponse embeddingResponse(LlmEmbeddingRequest request, JsonNode result) {
+        JsonNode data = result == null ? null : result.path("data");
+        if (data == null || !data.isArray() || data.size() != request.inputs().size()) {
+            throw new LlmProviderException(LlmProviderError.INVALID_RESPONSE);
+        }
+        float[][] aligned = new float[data.size()][];
+        int dimensions = request.dimensions() == null ? data.get(0).path("embedding").size() : request.dimensions();
+        boolean indexed = data.get(0).has("index");
+        for (int i = 0; i < aligned.length; i++) {
+            JsonNode item = data.get(i);
+            JsonNode index = item.path("index");
+            int position = indexed ? index.asInt(-1) : i;
+            JsonNode vector = item.path("embedding");
+            boolean invalidIndex = indexed && (!index.isIntegralNumber() || !index.canConvertToInt());
+            boolean invalidSlot = position < 0 || position >= aligned.length || aligned[position] != null;
+            boolean invalidVector = !vector.isArray() || vector.size() != dimensions;
+            boolean invalidSize = dimensions < 1 || dimensions > LlmEmbeddingRequest.MAX_DIMENSIONS;
+            if (item.has("index") != indexed || invalidIndex || invalidSlot || invalidVector || invalidSize) {
+                throw new LlmProviderException(LlmProviderError.INVALID_RESPONSE);
+            }
+            float[] values = new float[dimensions];
+            for (int j = 0; j < dimensions; j++) {
+                JsonNode value = vector.get(j);
+                values[j] = value.floatValue();
+                if (!value.isNumber() || !Float.isFinite(values[j])) {
+                    throw new LlmProviderException(LlmProviderError.INVALID_RESPONSE);
+                }
+            }
+            aligned[position] = values;
+        }
+        JsonNode usage = result.path("usage");
+        LlmResponseMetadata metadata = new LlmResponseMetadata("deepseek", result.path("model").asText(model),
+                null, nullableInt(usage.path("prompt_tokens")), 0, nullableInt(usage.path("total_tokens")),
+                result.path("id").asText(null));
+        return new LlmEmbeddingResponse(List.of(aligned), dimensions, metadata);
+    }
+
+    private Integer nullableInt(JsonNode value) {
+        return value.isIntegralNumber() && value.canConvertToInt() ? value.intValue() : null;
     }
 
     private boolean hasConnectionTestContent(ChatCompletion.Choice choice) {
@@ -362,7 +456,8 @@ public class DeepSeekLlmProvider implements LlmProvider {
         if (exception instanceof LlmProviderException providerException) {
             return providerException;
         }
-        if (hasCause(exception, HttpTimeoutException.class)) {
+        if (hasCause(exception, HttpTimeoutException.class)
+                || hasCause(exception, java.util.concurrent.TimeoutException.class)) {
             return new LlmProviderException(LlmProviderError.TIMEOUT);
         }
         if (exception instanceof ResourceAccessException) {

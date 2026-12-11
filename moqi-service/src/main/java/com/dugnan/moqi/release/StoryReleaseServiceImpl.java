@@ -16,6 +16,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Transactional;
@@ -90,6 +91,7 @@ public class StoryReleaseServiceImpl implements StoryReleaseService {
     private static final List<String> ADOPTABLE_CONCLUSIONS = List.of("pass", "warning");
     private static final int MAX_CONTENT_LENGTH = 1000000;
 
+    private ApplicationEventPublisher eventPublisher;
     private final WorkMapper workMapper;
     private final ChapterMapper chapterMapper;
     private final ChapterGenerationMapper generationMapper;
@@ -604,7 +606,15 @@ public class StoryReleaseServiceImpl implements StoryReleaseService {
         release.setReleaseStatus("current");
         release.setCurrentMarker(1);
         release.setVersion(1);
+        if (eventPublisher != null) {
+            eventPublisher.publishEvent(new StoryReleaseActivatedEvent(work.getId(), release.getId()));
+        }
         return release;
+    }
+
+    @Autowired(required = false)
+    void setEventPublisher(ApplicationEventPublisher publisher) {
+        this.eventPublisher = publisher;
     }
 
     private void switchChapterIfChanged(ReleaseSelection selection) {

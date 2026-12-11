@@ -32,6 +32,19 @@ class ObservedLlmProviderTest {
     private LlmCallObservationService observationService;
 
     @Test
+    void tracksEmbeddingSuccessAndFailure() {
+        when(observationService.start(any(), any())).thenReturn(call(42L));
+        var failure = new LlmProviderException(LlmProviderError.TIMEOUT);
+        when(delegate.embed(any())).thenReturn(new LlmEmbeddingResponse(List.of(new float[]{1}), 1, null))
+                .thenThrow(failure);
+        var request = new LlmEmbeddingRequest(List.of("正文"));
+        assertThat(provider().embed(request).metadata().modelCallId()).isEqualTo(42L);
+        assertThatThrownBy(() -> provider().embed(request)).isSameAs(failure);
+        verify(observationService).succeed(org.mockito.ArgumentMatchers.eq(42L), any(), any(Long.class));
+        verify(observationService).fail(org.mockito.ArgumentMatchers.eq(42L), any(), any(Long.class));
+    }
+
+    @Test
     void recordsSynchronousSuccessAndReturnsCallId() {
         when(observationService.start(any(), any())).thenReturn(call(41L));
         when(delegate.generate(any())).thenReturn(new LlmResponse(

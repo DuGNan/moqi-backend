@@ -22,6 +22,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
 import com.dugnan.moqi.release.mapper.PublishedPassageMapper;
+import com.dugnan.moqi.release.mapper.PublishedPassageEmbeddingMapper;
+import com.dugnan.moqi.release.mapper.PublishedPassageEmbeddingMapper.Embedding;
 
 /**
  * @author dgn
@@ -158,6 +160,69 @@ class PublishedPassageMysqlTest {
         }
     }
 
+    @Test
+    void hybridRanksOnlyVisibleVectorsAcrossSwitchAndRollback() throws SQLException {
+        try (SqlSession session = session()) {
+            Connection db = session.getConnection();
+            long work = work(db);
+            long foreign = work(db);
+            try {
+                long chapter = chapter(db, work, 1);
+                long first = revision(db, work, chapter, 1, "祭扫旧坟", "published");
+                long next = revision(db, work, chapter, 2, "拜访故友", "superseded");
+                long current = release(db, work, 1, true);
+                long alternate = release(db, work, 2, false);
+                link(db, current, work, chapter, 1, first);
+                link(db, alternate, work, chapter, 1, next);
+                publish(db, work, current, 9, "未来远游");
+                long other = release(db, foreign, 1, true);
+                publish(db, foreign, other, 1, "他乡立碑");
+                update(db, "UPDATE works SET current_story_release_id=? WHERE id=?", current, work);
+                update(db, "UPDATE works SET current_story_release_id=? WHERE id=?", other, foreign);
+                var vectors = session.getMapper(PublishedPassageEmbeddingMapper.class);
+                var original = vectors.selectMissingVisiblePassages(work, 3, "qa:model", 1).get(0);
+                byte[] encoded = Float16VectorCodec.encodeNormalized(new float[]{1});
+                var stale = new Embedding(first, 0, original.contentHash(), original.text(), 1, encoded);
+                update(db, "UPDATE chapter_prose_revisions SET content=?,content_hash=SHA2(?,256) WHERE id=?",
+                        "家人旧照", "家人旧照", first);
+                assertThat(vectors.insertIgnoreBatch("qa:model", List.of(stale))).isZero();
+                update(db, "UPDATE chapter_prose_revisions SET content=?,content_hash=SHA2(?,256) WHERE id=?",
+                        original.text(), original.text(), first);
+                float[] query = {1f};
+                for (long visibleWork : List.of(work, foreign)) {
+                    storeVisibleVectors(vectors, visibleWork, query);
+                }
+                SemanticPassageIndex semantic = (w, cutoff, q) -> {
+                    var visible = vectors.selectVisibleEmbeddings(w, cutoff, "qa:model");
+                    return new SemanticPassageIndex.Result(new PublishedPassageRecall.SemanticSummary(
+                            "active", "qa:model", visible.size(), 0, q), MysqlSemanticPassageIndex.rank(query, visible));
+                };
+                var hybrid = new PublishedPassageRetriever(session.getMapper(PublishedPassageMapper.class),
+                        new ObjectMapper(), semantic);
+                assertThat(hybrid.retrieve(work, 3, "节日").top5()).extracting(PublishedPassageRecall.Passage::revisionId)
+                        .containsExactly(first);
+                switchRelease(db, work, current, first, alternate, next);
+                storeVisibleVectors(vectors, work, query);
+                assertThat(hybrid.retrieve(work, 3, "节日").top5()).extracting(PublishedPassageRecall.Passage::revisionId)
+                        .containsExactly(next);
+                switchRelease(db, work, alternate, next, current, first);
+                assertThat(hybrid.retrieve(work, 3, "节日").top5()).extracting(PublishedPassageRecall.Passage::revisionId)
+                        .containsExactly(first);
+            } finally {
+                removeWork(db, foreign);
+                removeWork(db, work);
+            }
+        }
+    }
+
+    private void storeVisibleVectors(PublishedPassageEmbeddingMapper mapper, long work, float[] unit) {
+        var rows = mapper.selectMissingVisiblePassages(work, 100, "qa:model", 32).stream()
+                .map(p -> new Embedding(p.revisionId(), p.startOffset(), p.contentHash(), p.text(),
+                        unit.length, Float16VectorCodec.encodeNormalized(unit))).toList();
+        assertThat(mapper.insertIgnoreBatch("qa:model", rows)).isEqualTo(rows.size());
+        assertThat(mapper.insertIgnoreBatch("qa:model", rows)).isZero();
+    }
+
     private SqlSession session() {
         String schema = System.getenv("MOQI_208_MYSQL_DATABASE");
         String url = "jdbc:mysql://127.0.0.1:3306/" + schema + "?allowPublicKeyRetrieval=true&useSSL=false";
@@ -167,6 +232,7 @@ class PublishedPassageMysqlTest {
         var configuration = new Configuration(new Environment("test", new JdbcTransactionFactory(), dataSource));
         configuration.setLocalCacheScope(LocalCacheScope.STATEMENT);
         configuration.addMapper(PublishedPassageMapper.class);
+        configuration.addMapper(PublishedPassageEmbeddingMapper.class);
         return new SqlSessionFactoryBuilder().build(configuration).openSession(true);
     }
 

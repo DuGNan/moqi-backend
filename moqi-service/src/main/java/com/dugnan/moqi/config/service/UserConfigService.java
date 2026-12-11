@@ -1,5 +1,7 @@
 package com.dugnan.moqi.config.service;
 
+import java.util.Optional;
+
 import com.dugnan.moqi.config.dto.UserConfigModels.ModelStatus;
 import com.dugnan.moqi.config.dto.UserConfigModels.UpdateUserConfigRequest;
 import com.dugnan.moqi.config.dto.UserConfigModels.UserConfigDetail;
@@ -14,6 +16,15 @@ import com.dugnan.moqi.llm.ModelTaskRole;
  * @description 定义当前用户配置和离线模型状态查询能力。
  */
 public interface UserConfigService {
+
+    /**
+     * 查询独立配置且连接检测成功的向量角色。
+     *
+     * @return 可用向量配置或空
+     */
+    default Optional<LlmExecutionConfig> findAvailableEmbeddingConfig() {
+        return Optional.empty();
+    }
 
     /**
      * 读取当前用户指定配置。

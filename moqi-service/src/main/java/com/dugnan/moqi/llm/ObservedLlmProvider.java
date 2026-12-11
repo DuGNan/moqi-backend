@@ -29,6 +29,21 @@ final class ObservedLlmProvider implements LlmProvider {
     }
 
     @Override
+    public LlmEmbeddingResponse embed(LlmEmbeddingRequest request) {
+        LlmModelCallEntity call = observationService.start(config, context);
+        long started = System.nanoTime();
+        try {
+            LlmEmbeddingResponse response = delegate.embed(request);
+            LlmResponseMetadata metadata = withCallId(response.metadata(), call.getId());
+            observationService.succeed(call.getId(), metadata, elapsedMillis(started));
+            return new LlmEmbeddingResponse(response.embeddings(), response.dimensions(), metadata);
+        } catch (RuntimeException exception) {
+            observationService.fail(call.getId(), exception, elapsedMillis(started));
+            throw exception;
+        }
+    }
+
+    @Override
     public LlmResponse generate(LlmRequest request) {
         LlmModelCallEntity call = observationService.start(config, context);
         long started = System.nanoTime();

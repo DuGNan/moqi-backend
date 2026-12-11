@@ -34,7 +34,8 @@ public class ChapterGenerationBriefFingerprint {
 
     public String calculate(String templateVersion, ChapterGenerationBriefSource source, PublishedPassageRecall recall) {
         try {
-            String canonical = canonicalMapper.writeValueAsString(new FingerprintInput(templateVersion, source, recall));
+            String canonical = canonicalMapper.writeValueAsString(new FingerprintInput(
+                    templateVersion, source, recall == null ? null : recall.fingerprintEvidence()));
             String normalized = Normalizer.normalize(canonical.replace("\r\n", "\n"), Normalizer.Form.NFC);
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             return HexFormat.of().formatHex(digest.digest(normalized.getBytes(StandardCharsets.UTF_8)));
