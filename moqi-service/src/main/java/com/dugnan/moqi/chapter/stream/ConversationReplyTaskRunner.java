@@ -412,13 +412,20 @@ public class ConversationReplyTaskRunner {
             StoryContextSnapshot snapshot, LlmExecutionConfig executionConfig,
             Integer contextLimit, Integer outputLimit, String draft, boolean factsOnly,
             Map<String, Object> audit, List<Map<String, Object>> stages) {
-        List<LlmMessage> sources = ChapterReplyGrounding.sources(snapshot, state.input.getContent());
+        boolean bySentence = ChapterReplyGrounding.usesSentenceReview(taskInput);
+        List<LlmMessage> sources = bySentence && snapshot != null
+                ? ChapterReplyGrounding.sentenceSources(snapshot.items())
+                : ChapterReplyGrounding.sources(snapshot, state.input.getContent());
         int budget = outputLimit == null ? ChapterReplyGrounding.OUTPUT_TOKENS
                 : Math.min(outputLimit, ChapterReplyGrounding.OUTPUT_TOKENS);
         boolean combined = ChapterReplyGrounding.usesCombinedReview(taskInput);
         boolean evidenceReview = ChapterReplyGrounding.usesEvidenceReview(taskInput);
-        ParagraphEvidenceReview paragraphs = ChapterReplyGrounding.usesParagraphReview(taskInput)
-                ? new ParagraphEvidenceReview(draft, sources, objectMapper()) : null;
+        ParagraphEvidenceReview paragraphs = null;
+        if (bySentence) {
+            paragraphs = ParagraphEvidenceReview.bySentence(draft, sources, objectMapper());
+        } else if (ChapterReplyGrounding.usesParagraphReview(taskInput)) {
+            paragraphs = new ParagraphEvidenceReview(draft, sources, objectMapper());
+        }
         LlmRequest request = paragraphs == null
                 ? ChapterReplyGrounding.request(sources, draft, budget, factsOnly, combined, evidenceReview)
                 : paragraphs.request(budget);
@@ -450,9 +457,7 @@ public class ConversationReplyTaskRunner {
                 String content = paragraphs == null
                         ? ChapterReplyGrounding.apply(draft, raw, sources, objectMapper(), combined, evidenceReview)
                         : paragraphs.apply(raw);
-                if (paragraphs != null) {
-                    record.put("acceptedParagraphs", paragraphs.acceptedParagraphs());
-                }
+                recordAcceptedEdits(record, paragraphs, bySentence);
                 stage.put("status", "validated");
                 stage.put("content", content);
                 saveReview(task, audit);
@@ -460,9 +465,7 @@ public class ConversationReplyTaskRunner {
                 return content;
             } catch (StructuredOutputException | ConversationReplyTruncatedException invalid) {
                 record.put("error", invalid.getMessage());
-                if (paragraphs != null) {
-                    record.put("acceptedParagraphs", paragraphs.acceptedParagraphs());
-                }
+                recordAcceptedEdits(record, paragraphs, bySentence);
                 audit.put("status", "invalid");
                 saveReview(task, audit);
                 if (attempt == MAX_REVIEW_ATTEMPTS) {
@@ -482,6 +485,16 @@ public class ConversationReplyTaskRunner {
             }
         }
         throw new IllegalStateException("章节回复校验未完成");
+    }
+
+    private void recordAcceptedEdits(Map<String, Object> record, ParagraphEvidenceReview review, boolean bySentence) {
+        if (review != null) {
+            record.put("acceptedParagraphs", review.acceptedParagraphs());
+            if (bySentence) {
+                record.put("acceptedSentences", review.acceptedSentences());
+                record.put("opinionOnlySentences", review.opinionOnlySentences());
+            }
+        }
     }
 
     private Map<String, Object> reviewStageAudit(String phase, LlmRequest request, String draft,
@@ -566,7 +579,8 @@ public class ConversationReplyTaskRunner {
         // 推理耗尽输出额度时可能没有任何正文，适配器会同时报告响应无效和长度截断。
         boolean emptyReview = review.status() == LlmStreamStatus.FAILED
                 && review.error() == LlmProviderError.INVALID_RESPONSE
-                && ChapterReplyGrounding.usesParagraphReview(taskInput);
+                && (ChapterReplyGrounding.usesParagraphReview(taskInput)
+                    || ChapterReplyGrounding.usesSentenceReview(taskInput));
         if (review.status() == LlmStreamStatus.COMPLETED || emptyReview) {
             ensureCompleteReviewText(review);
         }
@@ -955,6 +969,9 @@ public class ConversationReplyTaskRunner {
     }
 
     private String groundingVersion(ConversationReplyTaskInputV1 input) {
+        if (ChapterReplyGrounding.usesSentenceReview(input)) {
+            return ParagraphEvidenceReview.SENTENCE_TEMPLATE_VERSION;
+        }
         if (ChapterReplyGrounding.usesParagraphReview(input)) {
             return ParagraphEvidenceReview.TEMPLATE_VERSION;
         }

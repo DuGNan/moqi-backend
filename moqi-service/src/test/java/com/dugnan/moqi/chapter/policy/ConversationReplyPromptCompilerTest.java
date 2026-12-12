@@ -129,7 +129,13 @@ class ConversationReplyPromptCompilerTest {
         var preview = input(ReplyMode.EXPLORE, ReplyDepth.BALANCED, scope, ChapterDiscussionPromptV12.POLICY_VERSION);
         var reviewed = input(ReplyMode.EXPLORE, ReplyDepth.BALANCED, scope,
                 ChapterDiscussionPromptV12.EVIDENCE_POLICY_VERSION);
+        var checked = input(ReplyMode.EXPLORE, ReplyDepth.BALANCED, scope,
+                ParagraphEvidenceReview.SENTENCE_POLICY_VERSION);
         String text = "他把伞放在门外。我想让人觉得她记得那个约定。";
+        assertThat(compiler.compile(checked, text)).isEqualTo(compiler.compile(reviewed, text));
+        assertThat(ChapterReplyGrounding.usesSentenceReview(checked)).isTrue();
+        assertThat(ChapterReplyGrounding.usesSentenceReview(reviewed)).isFalse();
+        assertThat(ChapterReplyGrounding.usesSentenceReview(preview)).isFalse();
         assertThat(compiler.compile(preview, text)).isEqualTo(compiler.compile(reviewed, text))
                 .contains("本轮只回答这一句", "省去双方都知道的经过", "不提问、不列建议")
                 .doesNotContain("先把那句话讲明白", "只给阅读判断", "作者要结束讨论");

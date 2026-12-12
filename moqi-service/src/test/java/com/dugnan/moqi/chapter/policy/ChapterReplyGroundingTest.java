@@ -5,6 +5,9 @@ import java.util.List;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
+import com.dugnan.moqi.context.StoryContextAuthorityStatus;
+import com.dugnan.moqi.context.StoryContextItem;
+import com.dugnan.moqi.context.StoryContextSourceType;
 import com.dugnan.moqi.llm.LlmMessage;
 import com.dugnan.moqi.llm.LlmRole;
 
@@ -19,6 +22,272 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class ChapterReplyGroundingTest {
     private final ObjectMapper mapper = new ObjectMapper();
     private final List<LlmMessage> sources = List.of(new LlmMessage(LlmRole.USER, "乙腾出位置。甲顺手递过去。"));
+
+    @Test
+    void sentenceReviewCorrectsSeparateClaimsWithoutRewritingTheReadingBetweenThem() {
+        String draft = "甲没让座。读着像是不舍得走。乙把伞丢掉了。\n\n乙把伞丢掉了。";
+        var material = List.of(new LlmMessage(LlmRole.USER, "甲让座，乙把伞递给甲。"));
+        var review = ParagraphEvidenceReview.bySentence(draft, material, mapper);
+        String raw = """
+                {"修改":[{"句":3,"错处":"丢掉了","替换":"递给甲","类别":"明确冲突",
+                "说明":"动作不同","依据":[{"资料":1,"段落":1,"原文":"乙把伞递给甲"}]},
+                {"句":1,"错处":"甲没让座。","替换":"甲让座。","类别":"明确冲突",
+                "说明":"否定相反","依据":[{"资料":1,"段落":1,"原文":"甲让座"}]}]}
+                """;
+        assertThat(review.apply(raw)).isEqualTo("甲让座。读着像是不舍得走。乙把伞递给甲。\n\n乙把伞丢掉了。");
+        assertThat(review.acceptedParagraphs()).containsExactly(1);
+        assertThat(review.acceptedSentences()).containsExactlyInAnyOrder(1, 3);
+    }
+
+    @Test
+    void sentenceReviewRetainsOriginalCoordinatesAndRejectsCrossSentenceRewrites() {
+        String draft = "“你还去吗？”他问。甲先走；乙留下。\r\n\r\n甲先走。";
+        var review = ParagraphEvidenceReview.bySentence(draft, sources, mapper);
+        var messages = review.request(4096).messages();
+        assertThat(messages.get(2).content()).contains("【候选句 1】“你还去吗？”他问。", "【候选句 2】甲先走；",
+                "【候选句 3】乙留下。", "【候选句 4】甲先走。");
+        String raw = """
+                {"修改":[{"句":2,"错处":"甲先走；乙留下。","替换":"甲顺手递过去。","类别":"明确冲突",
+                "说明":"原文动作不同","依据":[{"资料":1,"段落":1,"原文":"甲顺手递过去。"}]}]}
+                """;
+        assertThatThrownBy(() -> review.apply(raw)).hasMessageContaining("候选句");
+        assertThat(review.retryInstructions()).contains("只复核候选句 2");
+        assertThat(review.apply("{\"修改\":[]}")).isEqualTo(draft);
+    }
+
+    @Test
+    void sentenceReviewKeepsLineBreaksOutsideEditsAndDoesNotInsertNewSentences() {
+        String draft = "  甲让了座\r\n不是一次。她读了3.5页。\n\n\n第三段。";
+        var review = ParagraphEvidenceReview.bySentence(draft, sources, mapper);
+        var messages = review.request(4096).messages();
+        assertThat(messages.get(2).content()).contains("【候选句 1】  甲让了座\n【候选句 2】不是一次。",
+                "【候选句 3】她读了3.5页。", "【候选句 4】第三段。");
+        assertThat(messages.get(3).role()).isEqualTo(LlmRole.USER);
+        assertThat(messages.get(3).content()).contains("即时读感", "不能当作推翻读者不同判断的反证");
+        String change = """
+                {"修改":[{"句":1,"错处":"甲让了座","替换":"乙让了座","类别":"明确冲突",
+                "说明":"动作归属有误","依据":[{"资料":1,"段落":1,"原文":"乙腾出位置。"}]}]}
+                """;
+        assertThatThrownBy(() -> review.apply(change.replace("乙让了座", "乙让了座。要追问吗？先等等")))
+                .hasMessageContaining("另起一句");
+        assertThat(review.apply(change)).isEqualTo(draft.replace("甲让了座", "乙让了座"));
+    }
+
+    @Test
+    void unchangedProposalDoesNotInflateTheSentenceAudit() {
+        String draft = "我觉得像是赌气。甲腾出位置。";
+        var review = ParagraphEvidenceReview.bySentence(draft, sources, mapper);
+        String raw = """
+                {"修改":[{"句":1,"错处":"像是赌气","替换":"像是赌气","类别":"行动归属或范围",
+                "说明":"保留这一解读","依据":[{"资料":1,"段落":1,"原文":"乙腾出位置。"}]},
+                {"句":2,"错处":"甲","替换":"乙","类别":"明确冲突",
+                "说明":"动作归属有误","依据":[{"资料":1,"段落":1,"原文":"乙腾出位置。"}]}]}
+                """;
+        assertThat(review.apply(raw)).isEqualTo("我觉得像是赌气。乙腾出位置。");
+        assertThat(review.acceptedParagraphs()).containsExactly(1);
+        assertThat(review.acceptedSentences()).containsExactly(2);
+    }
+
+    @Test
+    void anAuthorsPersonalReadingAloneCannotOverruleAnotherReading() {
+        var material = List.of(new LlmMessage(LlmRole.USER, "他先敲了门；我认为这算勇敢。你怎么看？"));
+        var review = ParagraphEvidenceReview.bySentence("我更愿意说他在逞强。她先敲了门。", material, mapper);
+        String raw = """
+                {"修改":[{"句":1,"错处":"逞强","替换":"勇敢","类别":"明确冲突","说明":"作者认为是勇敢",
+                "依据":[{"资料":1,"段落":1,"原文":"这算勇敢"}]},
+                {"句":2,"错处":"她","替换":"他","类别":"明确冲突","说明":"敲门的人有误",
+                "依据":[{"资料":1,"段落":1,"原文":"他先敲了门"}]}]}
+                """;
+        assertThat(review.apply(raw)).isEqualTo("我更愿意说他在逞强。他先敲了门。");
+        assertThat(review.opinionOnlySentences()).containsExactly(1);
+        assertThat(review.acceptedSentences()).containsExactly(2);
+    }
+
+    @Test
+    void opinionCanSpanAnExplanationWithoutCoveringTheNextFact() {
+        var material = List.of(new LlmMessage(LlmRole.USER, "我觉得他把钥匙放回去，就是愿意和解了，关门的是姐姐。"));
+        String draft = "我读着更像告别。弟弟关门。";
+        String raw = """
+                {"修改":[{"句":1,"错处":"告别","替换":"和解","类别":"明确冲突","说明":"作者觉得是和解",
+                "依据":[{"资料":1,"段落":1,"原文":"把钥匙放回去，就是愿意和解了"}]},
+                {"句":2,"错处":"弟弟","替换":"姐姐","类别":"明确冲突","说明":"关门者有误",
+                "依据":[{"资料":1,"段落":1,"原文":"关门的是姐姐"}]}]}
+                """;
+        var review = ParagraphEvidenceReview.bySentence(draft, material, mapper);
+        assertThat(review.apply(raw)).isEqualTo("我读着更像告别。姐姐关门。");
+        assertThat(review.opinionOnlySentences()).containsExactly(1);
+        assertThat(review.acceptedSentences()).containsExactly(2);
+        var withPause = List.of(new LlmMessage(LlmRole.USER, "在我看来，他把钥匙放回去，意味着愿意和解了，关门的是姐姐。"));
+        assertThat(ParagraphEvidenceReview.bySentence(draft, withPause, mapper).apply(raw.replace("就是", "意味着")))
+                .isEqualTo("我读着更像告别。姐姐关门。");
+    }
+
+    @Test
+    void factQuotedSeparatelyFromAnAuthorsExplanationIsStillEvidence() {
+        var material = List.of(new LlmMessage(LlmRole.USER, "在我看来她很勇敢，就是她先开的门。"));
+        var review = ParagraphEvidenceReview.bySentence("他先开了门。", material, mapper);
+        String raw = """
+                {"修改":[{"句":1,"错处":"他","替换":"她","类别":"明确冲突","说明":"开门者有误",
+                "依据":[{"资料":1,"段落":1,"原文":"她先开的门"}]}]}
+                """;
+        assertThat(review.apply(raw)).isEqualTo("她先开了门。");
+        assertThat(review.opinionOnlySentences()).isEmpty();
+    }
+
+    @Test
+    void opinionDoesNotHideAnIndependentCitationOrAnExplicitDecision() {
+        var material = List.of(new LlmMessage(LlmRole.USER, "我觉得她挺勇敢，但敲门的是他。我觉得不要再问了。"));
+        String draft = "她先敲了门。还要继续吗？";
+        String raw = """
+                {"修改":[{"句":1,"错处":"她","替换":"他","类别":"明确冲突","说明":"敲门者有误",
+                "依据":[{"资料":1,"段落":1,"原文":"我觉得她挺勇敢"},{"资料":1,"段落":1,"原文":"敲门的是他"}]},
+                {"句":2,"错处":"还要继续吗？","替换":"","类别":"作者明确边界","说明":"不再追问",
+                "依据":[{"资料":1,"段落":1,"原文":"我觉得不要再问了。"}]}]}
+                """;
+        var review = ParagraphEvidenceReview.bySentence(draft, material, mapper);
+        assertThat(review.apply(raw)).isEqualTo("他先敲了门。");
+        assertThat(review.opinionOnlySentences()).isEmpty();
+        assertThat(review.acceptedSentences()).containsExactly(1, 2);
+    }
+
+    @Test
+    void firstPersonNarrationInThePublishedWorkRemainsQuotable() {
+        var material = List.of(new LlmMessage(LlmRole.SYSTEM, "我觉得她挺勇敢。"));
+        var review = ParagraphEvidenceReview.bySentence("叙述者原话是“我觉得她胆小”。", material, mapper);
+        String raw = """
+                {"修改":[{"句":1,"错处":"胆小","替换":"挺勇敢","类别":"明确冲突","说明":"引文相反",
+                "依据":[{"资料":1,"段落":1,"原文":"我觉得她挺勇敢。"}]}]}
+                """;
+        assertThat(review.apply(raw)).isEqualTo("叙述者原话是“我觉得她挺勇敢”。");
+        assertThat(review.opinionOnlySentences()).isEmpty();
+    }
+
+    @Test
+    void punctuationCannotDisguiseDeletionOfAnIndependentReading() {
+        var material = List.of(new LlmMessage(LlmRole.USER, "她先敲门，后来在楼下等。"));
+        var review = ParagraphEvidenceReview.bySentence("他先敲门。她后来在楼下等，像是犹豫了。", material, mapper);
+        String attempts = """
+                {"修改":[{"句":1,"类别":"明确冲突","说明":"主语写错","错处":"他","替换":"她",
+                "依据":[{"资料":1,"段落":1,"原文":"她先敲门"}]},
+                {"句":2,"类别":"行动归属或范围","说明":"资料只说她在等","错处":"，像是犹豫了。","替换":"。",
+                "依据":[{"资料":1,"段落":1,"原文":"后来在楼下等"}]}]}
+                """;
+        assertThatThrownBy(() -> review.apply(attempts)).hasMessageContaining("不能只留标点");
+        assertThat(review.acceptedSentences()).containsExactly(1);
+        assertThat(review.retryInstructions()).contains("只复核候选句 2");
+        assertThat(review.apply("{\"修改\":[]}")).isEqualTo("她先敲门。她后来在楼下等，像是犹豫了。");
+    }
+
+    @Test
+    void sentenceReviewCannotRemoveTheLineBetweenTwoClaims() {
+        String draft = "甲让座\n乙留下。";
+        String change = """
+                {"修改":[{"句":1,"错处":"甲让座\\n","替换":"乙让座","类别":"明确冲突",
+                "说明":"动作归属有误","依据":[{"资料":1,"段落":1,"原文":"乙腾出位置。"}]}]}
+                """;
+        var review = ParagraphEvidenceReview.bySentence(draft, sources, mapper);
+        assertThatThrownBy(() -> review.apply(change)).hasMessageContaining("候选句");
+        assertThatThrownBy(() -> review.apply(change.replace("甲让座\\n", "甲让座")
+                .replace("乙让座", "乙\\n让座"))).hasMessageContaining("另起一句");
+        assertThat(review.acceptedSentences()).isEmpty();
+    }
+
+    @Test
+    void rejectsWholeSentenceReplacedByAFragmentWithoutItsBoundary() {
+        var review = ParagraphEvidenceReview.bySentence("甲腾出位置，这样很好。接着聊。", sources, mapper);
+        String raw = """
+                {"修改":[{"句":1,"错处":"甲腾出位置，这样很好。","替换":"乙腾出位置","类别":"明确冲突",
+                "说明":"主语错配","依据":[{"资料":1,"段落":1,"原文":"乙腾出位置。"}]}]}
+                """;
+        assertThatThrownBy(() -> review.apply(raw)).hasMessageContaining("句末标点");
+        assertThat(review.acceptedSentences()).isEmpty();
+        assertThat(review.apply(raw.replace("甲腾出位置，这样很好。", "甲腾出位置")))
+                .isEqualTo("乙腾出位置，这样很好。接着聊。");
+    }
+
+    @Test
+    void keepsSentenceNumbersStableForRepeatedPhrasesAndOutOfScopeRetries() {
+        String draft = "甲腾出位置。甲腾出位置。甲腾出位置。";
+        var review = ParagraphEvidenceReview.bySentence(draft, sources, mapper);
+        String edit = """
+                {"句":1,"错处":"甲腾出位置","替换":"乙腾出位置","类别":"明确冲突","说明":"动作者有误",
+                "依据":[{"资料":1,"段落":1,"原文":"乙腾出位置。"}]}
+                """;
+        String second = edit.replace("\"句\":1", "\"句\":2");
+        String third = edit.replace("\"句\":1", "\"句\":3");
+        assertThatThrownBy(() -> review.apply("{\"修改\":[" + edit + "," + second + "," + second + "]}"))
+                .hasMessageContaining("重复修改");
+        assertThat(review.acceptedSentences()).containsExactly(1);
+        assertThat(review.retryInstructions()).contains("只复核候选句 2");
+        String retry = "{\"修改\":[" + edit.replace("\"替换\":\"乙", "\"替换\":\"丙")
+                + "," + second + "," + third + "]}";
+        assertThat(review.apply(retry)).isEqualTo("乙腾出位置。乙腾出位置。甲腾出位置。");
+        assertThat(review.acceptedSentences()).containsExactly(1, 2);
+    }
+
+    @Test
+    void sentenceDeletionRequiresAnAuthorBoundaryAndCannotLeaveAnOrphanQuestionMark() {
+        var author = List.of(new LlmMessage(LlmRole.USER, "不要再问。"));
+        String deletion = """
+                {"修改":[{"句":2,"错处":"还要继续吗？","替换":"","类别":"作者明确边界","说明":"已收束",
+                "依据":[{"资料":1,"段落":1,"原文":"不要再问。"}]}]}
+                """;
+        var review = ParagraphEvidenceReview.bySentence("我读到的是迟疑。还要继续吗？", author, mapper);
+        assertThatThrownBy(() -> review.apply(deletion.replace("还要继续吗？", "还要继续吗")))
+                .hasMessageContaining("包含句末标点");
+        assertThat(review.apply(deletion)).isEqualTo("我读到的是迟疑。");
+        var all = ParagraphEvidenceReview.bySentence("还要继续吗？", author, mapper);
+        assertThatThrownBy(() -> all.apply(deletion.replace("\"句\":2", "\"句\":1")))
+                .hasMessageContaining("没有可读回复");
+        assertThat(all.acceptedSentences()).isEmpty();
+        var fact = ParagraphEvidenceReview.bySentence("仍有疑问。还要继续吗？", author, mapper);
+        assertThatThrownBy(() -> fact.apply(deletion.replace("作者明确边界", "明确冲突")))
+                .hasMessageContaining("非空替换");
+    }
+
+    @Test
+    void rejectsMalformedSentenceEditsAndUnmappedRoles() {
+        var review = ParagraphEvidenceReview.bySentence("甲腾出位置。", sources, mapper);
+        assertThatThrownBy(() -> review.apply("{\"修改\":[{\"段落\":1}]}")).hasMessageContaining("句编号无效");
+        assertThatThrownBy(() -> review.apply("{\"修改\":[{\"句\":4294967297}]}")).hasMessageContaining("句编号无效");
+        var unknown = item(StoryContextSourceType.CONVERSATION_TURN, "UNMAPPED", "旧消息",
+                StoryContextAuthorityStatus.EVIDENCE);
+        assertThatThrownBy(() -> ChapterReplyGrounding.sentenceSources(List.of(unknown)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(review.acceptedSentences()).isEmpty();
+    }
+
+    @Test
+    void sentenceReviewAdmitsReferencedAuthorWordsButNotAssistantOrUnconfirmedSources() {
+        var items = List.of(
+                item(StoryContextSourceType.TARGET_TEXT, "SYSTEM", "非对话原文", StoryContextAuthorityStatus.EVIDENCE),
+                item(StoryContextSourceType.TARGET_TEXT, "USER", "甲递的是伞", StoryContextAuthorityStatus.EVIDENCE),
+                item(StoryContextSourceType.TARGET_TEXT, "ASSISTANT", "也许是书", StoryContextAuthorityStatus.CANDIDATE),
+                item(StoryContextSourceType.CHAPTER_SUMMARY, "SYSTEM", "她曾送书", StoryContextAuthorityStatus.CANDIDATE),
+                item(StoryContextSourceType.CHAPTER_CONSENSUS, "SYSTEM", "已经送达", StoryContextAuthorityStatus.PENDING),
+                item(StoryContextSourceType.DECISION_FOCUS, "SYSTEM", "已否决", StoryContextAuthorityStatus.REJECTED),
+                item(StoryContextSourceType.PUBLISHED_PASSAGE, "SYSTEM", "下雨了", StoryContextAuthorityStatus.EVIDENCE),
+                item(StoryContextSourceType.USER_INPUT, "USER", "只谈判断", StoryContextAuthorityStatus.EVIDENCE));
+        var material = ChapterReplyGrounding.sentenceSources(items);
+        assertThat(material).extracting(LlmMessage::role).containsExactly(LlmRole.USER, LlmRole.ASSISTANT,
+                LlmRole.ASSISTANT, LlmRole.ASSISTANT, LlmRole.ASSISTANT, LlmRole.SYSTEM, LlmRole.USER);
+        var review = ParagraphEvidenceReview.bySentence("甲递的是书。", material, mapper);
+        var messages = review.request(4096).messages();
+        assertThat(messages.get(1).content()).isEqualTo("【资料 1】\n【段落 1】\n甲递的是伞");
+        assertThat(messages.subList(2, 6)).allSatisfy(m -> assertThat(m.content()).doesNotContain("【资料"));
+        String raw = """
+                {"修改":[{"句":1,"错处":"书","替换":"伞","类别":"明确冲突",
+                "说明":"物件不符","依据":[{"资料":1,"段落":1,"原文":"甲递的是伞"}]}]}
+                """;
+        assertThatThrownBy(() -> review.apply(raw.replace("\"资料\":1", "\"资料\":2")))
+                .hasMessageContaining("不能引用助手背景");
+        assertThat(review.apply(raw)).isEqualTo("甲递的是伞。");
+    }
+
+    private StoryContextItem item(StoryContextSourceType type, String role, String text,
+            StoryContextAuthorityStatus status) {
+        return new StoryContextItem(type, "item", null, null, role, text, false, 0, 0, 1, 1, null, status);
+    }
 
     @Test
     void evidenceReviewAppliesOnlyTheQuotedConflictWithinNumberedParagraph() {

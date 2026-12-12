@@ -33,7 +33,8 @@ public final class ChapterDiscussionPromptV12 {
     }
 
     static boolean supports(String version) {
-        return POLICY_VERSION.equals(version) || EVIDENCE_POLICY_VERSION.equals(version);
+        return POLICY_VERSION.equals(version) || EVIDENCE_POLICY_VERSION.equals(version)
+                || ParagraphEvidenceReview.SENTENCE_POLICY_VERSION.equals(version);
     }
 
     public static boolean applies(ConversationReplyTaskInputV1 input) {

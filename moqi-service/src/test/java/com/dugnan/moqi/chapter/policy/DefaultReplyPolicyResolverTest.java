@@ -45,7 +45,7 @@ class DefaultReplyPolicyResolverTest {
         assertThat(resolver.resolve(input, null, Map.of()).policyVersion()).isEqualTo("chapter-reply-policy-v5");
         org.springframework.test.util.ReflectionTestUtils.setField(resolver, "discussionIntentPreview", true);
         assertThat(resolver.resolve(input, null, Map.of()).policyVersion())
-                .isEqualTo("chapter-reply-policy-v12-evidence");
+                .isEqualTo("chapter-reply-policy-v13");
         assertThat(resolver.resolve("给我三个方案", null, Map.of()).policyVersion()).isEqualTo("chapter-reply-policy-v5");
         org.springframework.test.util.ReflectionTestUtils.setField(resolver, "discussionEvidencePreview", false);
         assertThat(resolver.resolve(input, null, Map.of()).policyVersion()).isEqualTo("chapter-reply-policy-v12");
