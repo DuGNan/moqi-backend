@@ -38,6 +38,19 @@ class DefaultReplyPolicyResolverTest {
     }
 
     @Test
+    void evidencePreviewRequiresBothFlagsAndSingleDirectionDiscussion() {
+        String input = "请讨论本章目标";
+        assertThat(resolver.resolve(input, null, Map.of()).policyVersion()).isEqualTo("chapter-reply-policy-v5");
+        org.springframework.test.util.ReflectionTestUtils.setField(resolver, "discussionEvidencePreview", true);
+        assertThat(resolver.resolve(input, null, Map.of()).policyVersion()).isEqualTo("chapter-reply-policy-v5");
+        org.springframework.test.util.ReflectionTestUtils.setField(resolver, "discussionIntentPreview", true);
+        assertThat(resolver.resolve(input, null, Map.of()).policyVersion()).isEqualTo("chapter-reply-policy-v10");
+        assertThat(resolver.resolve("给我三个方案", null, Map.of()).policyVersion()).isEqualTo("chapter-reply-policy-v5");
+        org.springframework.test.util.ReflectionTestUtils.setField(resolver, "discussionEvidencePreview", false);
+        assertThat(resolver.resolve(input, null, Map.of()).policyVersion()).isEqualTo("chapter-reply-policy-v9");
+    }
+
+    @Test
     void supportsAllThreeDepthsAndMessageOverride() {
         assertThat(resolver.resolve(
                 "给我几个方案",

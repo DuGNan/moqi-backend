@@ -35,6 +35,7 @@ import com.dugnan.moqi.llm.LlmExecutionConfig;
 import com.dugnan.moqi.llm.LlmProvider;
 import com.dugnan.moqi.llm.LlmExecutionConfigDescriptor;
 import com.dugnan.moqi.llm.LlmProviderError;
+import com.dugnan.moqi.llm.LlmMessage;
 import com.dugnan.moqi.llm.LlmProviderFactory;
 import com.dugnan.moqi.llm.LlmProviderRuntimeConfig;
 import com.dugnan.moqi.llm.LlmProviderCapabilities;
@@ -995,6 +996,40 @@ class ConversationReplyTaskRunnerTest {
     }
 
     @Test
+    void frozenV10ChecksOnceAndPublishesOnlyTheSupportedCorrection() {
+        runReviewedReply("""
+                {"修改":[{"段落":1,"原句":"已经决定起稿。","替换":"还在讨论。","类别":"作者明确边界",
+                 "说明":"作者只要求讨论","依据":[{"资料":1,"段落":1,"原文":"请讨论本章目标"}]}]}
+                """, "chapter-reply-policy-v10");
+        ArgumentCaptor<LlmRequest> requests = ArgumentCaptor.forClass(LlmRequest.class);
+        verify(provider, org.mockito.Mockito.times(2)).stream(requests.capture(), any());
+        var messages = requests.getAllValues().get(1).messages();
+        assertThat(messages).extracting(LlmMessage::role)
+                .containsExactly(LlmRole.SYSTEM, LlmRole.USER, LlmRole.ASSISTANT, LlmRole.USER);
+        assertThat(messages.get(0).content()).contains("缺少资料时保持原句");
+        assertThat(messages.get(1).content()).isEqualTo("【资料 1】\n【段落 1】\n请讨论本章目标");
+        assertThat(messages.get(2).content()).endsWith("【候选段落 1】\n已经决定起稿。");
+        assertThat(messages.get(3).content()).contains("不覆盖前面带资料编号的作者原话");
+        verify(eventPublisher, never()).publishEvent(ChapterReplyEvent.delta(2L, 12L, 8L, "已经决定起稿。"));
+        verify(eventPublisher).publishEvent(ChapterReplyEvent.delta(2L, 12L, 8L, "还在讨论。"));
+    }
+
+    @Test
+    void v10RetryStillRequiresBothQuotesAndKeepsTheOriginalDraft() {
+        runReviewedReply("""
+                {"修改":[{"段落":1,"原句":"已经决定起稿。","替换":"","类别":"明确冲突",
+                 "说明":"缺少依据原文","依据":[{"资料":1,"段落":1}]}]}
+                """, "chapter-reply-policy-v10");
+        ArgumentCaptor<LlmRequest> requests = ArgumentCaptor.forClass(LlmRequest.class);
+        verify(provider, org.mockito.Mockito.times(3)).stream(requests.capture(), any());
+        var initial = requests.getAllValues().get(1).messages();
+        var retry = requests.getAllValues().get(2).messages();
+        assertThat(retry).hasSize(initial.size() + 1);
+        assertThat(retry.subList(0, initial.size())).isEqualTo(initial);
+        assertThat(retry.get(initial.size()).content()).contains("局部原句", "逐字原文").doesNotContain("完整替换");
+    }
+
+    @Test
     void frozenV7KeepsNonThinkingMainAndTwoReviewStages() {
         runReviewedReply("{\"修改\":[]}");
         ArgumentCaptor<LlmRequest> requests = ArgumentCaptor.forClass(LlmRequest.class);
@@ -1035,7 +1070,8 @@ class ConversationReplyTaskRunnerTest {
         ArgumentCaptor<LlmRequest> requests = ArgumentCaptor.forClass(LlmRequest.class);
         verify(provider, org.mockito.Mockito.times(calls.get())).stream(requests.capture(), any());
         assertThat(requests.getAllValues().get(1).options().responseFormat()).isEqualTo(LlmResponseFormat.JSON_OBJECT);
-        assertThat(requests.getAllValues().get(1).messages().get(2).role()).isEqualTo(LlmRole.USER);
+        int sourceIndex = "chapter-reply-policy-v10".equals(policyVersion) ? 1 : 2;
+        assertThat(requests.getAllValues().get(1).messages().get(sourceIndex).role()).isEqualTo(LlmRole.USER);
     }
 
     private ChapterConversationMessageEntity userMessage() {

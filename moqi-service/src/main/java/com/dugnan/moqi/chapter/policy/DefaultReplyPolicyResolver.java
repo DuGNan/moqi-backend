@@ -29,12 +29,15 @@ public class DefaultReplyPolicyResolver implements ReplyPolicyResolver {
     @Value("${moqi.chapter.discussion-intent-preview:false}")
     private boolean discussionIntentPreview;
 
+    @Value("${moqi.chapter.discussion-evidence-preview:false}")
+    private boolean discussionEvidencePreview;
+
     /** V6 延续 V5 的交互信封、事实校正与预算契约。 */
     public static boolean usesModernReplyContract(String version) {
         return POLICY_VERSION.equals(version) || "chapter-reply-policy-v7".equals(version)
                 || "chapter-reply-policy-v6".equals(version)
                 || ChapterDiscussionPromptV8.POLICY_VERSION.equals(version)
-                || ChapterDiscussionPromptV9.POLICY_VERSION.equals(version);
+                || ChapterDiscussionPromptV9.supports(version);
     }
 
     private static final String SCOPE_CONVERSATION = "conversation";
@@ -150,13 +153,20 @@ public class DefaultReplyPolicyResolver implements ReplyPolicyResolver {
                 effectiveDepth,
                 scope,
                 controlSource,
-                discussionIntentPreview && ChapterDiscussionPromptV8.isSingleDirectionDiscussion(mode, scope, null)
-                        ? ChapterDiscussionPromptV9.POLICY_VERSION : POLICY_VERSION,
+                discussionPolicyVersion(mode, scope),
                 convergenceRequested && mode == ReplyMode.CONVERGE,
                 effectiveSignals.previousMode(),
                 consecutiveQuestionSuppressed,
                 containsAny(normalized, CROSS_CHAPTER_TERMS),
                 deferredDepth);
+    }
+
+    private String discussionPolicyVersion(ReplyMode mode, ReplyScope scope) {
+        if (!discussionIntentPreview || !ChapterDiscussionPromptV8.isSingleDirectionDiscussion(mode, scope, null)) {
+            return POLICY_VERSION;
+        }
+        return discussionEvidencePreview ? ChapterReplyGrounding.EVIDENCE_POLICY_VERSION
+                : ChapterDiscussionPromptV9.POLICY_VERSION;
     }
 
     private ReplyMode resolveMode(
