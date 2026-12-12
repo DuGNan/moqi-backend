@@ -104,7 +104,9 @@ public final class ChapterReplyGrounding {
     }
 
     public static boolean usesEvidenceReview(ConversationReplyTaskInputV1 input) {
-        return EVIDENCE_POLICY_VERSION.equals(input.policyVersion()) && ChapterDiscussionPromptV9.applies(input);
+        return (EVIDENCE_POLICY_VERSION.equals(input.policyVersion())
+                || ParagraphEvidenceReview.POLICY_VERSION.equals(input.policyVersion()))
+                && ChapterDiscussionPromptV9.applies(input);
     }
 
     public static List<LlmMessage> sources(StoryContextSnapshot snapshot, String currentInput) {
@@ -134,9 +136,15 @@ public final class ChapterReplyGrounding {
 
     public static LlmRequest request(List<LlmMessage> sources, String draft, int outputTokens,
             boolean factsOnly, boolean combined, boolean evidenceReview) {
+        return buildRequest(sources, draft, outputTokens, factsOnly, combined, evidenceReview ? EVIDENCE_RULE : null);
+    }
+
+    static LlmRequest buildRequest(List<LlmMessage> sources, String draft, int outputTokens,
+            boolean factsOnly, boolean combined, String evidenceRule) {
         List<LlmMessage> messages = new ArrayList<>();
+        boolean evidenceReview = evidenceRule != null;
         if (evidenceReview) {
-            messages.add(new LlmMessage(LlmRole.SYSTEM, EVIDENCE_RULE));
+            messages.add(new LlmMessage(LlmRole.SYSTEM, evidenceRule));
         } else {
             addLegacyRules(messages, factsOnly, combined);
         }
@@ -202,72 +210,81 @@ public final class ChapterReplyGrounding {
 
     public static String apply(String draft, String raw, List<LlmMessage> sources,
             ObjectMapper mapper, boolean numbered, boolean evidenceReview) {
-        boolean useParagraphNumbers = numbered || evidenceReview;
+        return applyChanges(draft, parseChanges(raw, mapper), sources, numbered, evidenceReview);
+    }
+
+    static JsonNode parseChanges(String raw, ObjectMapper mapper) {
         try {
             JsonNode result = mapper.readTree(raw);
             if (result == null || !result.path(CHANGES).isArray()) {
                 throw invalid("缺少修改数组");
             }
-            List<Edit> edits = new ArrayList<>();
-            Set<Integer> usedParagraphs = new HashSet<>();
-            List<String> draftParagraphs = paragraphs(draft);
-            for (JsonNode change : result.path(CHANGES)) {
-                int paragraphIndex = -1;
-                if (useParagraphNumbers) {
-                    JsonNode paragraph = change.path(PARAGRAPH);
-                    if (!paragraph.isIntegralNumber() || !paragraph.canConvertToInt()) {
-                        throw invalid("候选段落编号必须是整数");
-                    }
-                    paragraphIndex = paragraph.asInt() - 1;
-                    if (paragraphIndex < 0 || paragraphIndex >= draftParagraphs.size()) {
-                        throw invalid("候选段落不存在");
-                    }
-                    if (!usedParagraphs.add(paragraphIndex)) {
-                        throw invalid("候选段落重复修改");
-                    }
-                }
-                String original = numbered && !evidenceReview
-                        ? draftParagraphs.get(paragraphIndex) : requiredText(change, "原句");
-                String reason = requiredText(change, "类别");
-                requiredText(change, "说明");
-                Set<String> acceptedReasons = evidenceReview ? EVIDENCE_REASONS : REASONS;
-                if (!acceptedReasons.contains(reason) || !change.path("替换").isTextual()) {
-                    throw invalid("未知修改类别或缺少替换文本");
-                }
-                int start = findEditTarget(draft, draftParagraphs, paragraphIndex, original, evidenceReview);
-                validateEvidence(change.path("依据"), sources, evidenceReview, AUTHOR_BOUNDARY.equals(reason));
-                String replacement = change.path("替换").asText();
-                int end = start + original.length();
-                if (replacement.isEmpty() && !useParagraphNumbers) {
-                    int boundary = draft.lastIndexOf("\n\n", start);
-                    int paragraphStart = boundary < 0 ? 0 : boundary + 2;
-                    boundary = draft.indexOf("\n\n", end);
-                    int paragraphEnd = boundary < 0 ? draft.length() : boundary;
-                    if (start != paragraphStart || end != paragraphEnd) {
-                        throw invalid("局部删除不能扩大到整段：请引用整段并替换，保留其他成立内容");
-                    }
-                }
-                edits.add(evidenceReview ? evidenceEdit(draft, start, end, replacement)
-                        : new Edit(start, end, replacement));
-            }
-            edits.sort(Comparator.comparingInt(Edit::start));
-            StringBuilder content = new StringBuilder();
-            int cursor = 0;
-            for (Edit edit : mergeDeletions(edits)) {
-                if (edit.start() < cursor) {
-                    throw invalid("修改范围重叠");
-                }
-                content.append(draft, cursor, edit.start()).append(edit.replacement());
-                cursor = edit.end();
-            }
-            content.append(draft.substring(cursor));
-            if (content.toString().isBlank()) {
-                throw invalid("校验后没有可读回复");
-            }
-            return edits.isEmpty() ? draft : content.toString().replaceAll("\n{3,}", "\n\n").strip();
+            return result.path(CHANGES);
         } catch (JsonProcessingException exception) {
             throw new StructuredOutputException("章节回复校验结果无法解析", exception);
         }
+    }
+
+    static String applyChanges(String draft, JsonNode changes, List<LlmMessage> sources,
+            boolean numbered, boolean evidenceReview) {
+        boolean useParagraphNumbers = numbered || evidenceReview;
+        List<Edit> edits = new ArrayList<>();
+        Set<Integer> usedParagraphs = new HashSet<>();
+        List<String> draftParagraphs = paragraphs(draft);
+        for (JsonNode change : changes) {
+            int paragraphIndex = -1;
+            if (useParagraphNumbers) {
+                JsonNode paragraph = change.path(PARAGRAPH);
+                if (!paragraph.isIntegralNumber() || !paragraph.canConvertToInt()) {
+                    throw invalid("候选段落编号必须是整数");
+                }
+                paragraphIndex = paragraph.asInt() - 1;
+                if (paragraphIndex < 0 || paragraphIndex >= draftParagraphs.size()) {
+                    throw invalid("候选段落不存在");
+                }
+                if (!usedParagraphs.add(paragraphIndex)) {
+                    throw invalid("候选段落重复修改");
+                }
+            }
+            String original = numbered && !evidenceReview
+                    ? draftParagraphs.get(paragraphIndex) : requiredText(change, "原句");
+            String reason = requiredText(change, "类别");
+            requiredText(change, "说明");
+            Set<String> acceptedReasons = evidenceReview ? EVIDENCE_REASONS : REASONS;
+            if (!acceptedReasons.contains(reason) || !change.path("替换").isTextual()) {
+                throw invalid("未知修改类别或缺少替换文本");
+            }
+            int start = findEditTarget(draft, draftParagraphs, paragraphIndex, original, evidenceReview);
+            validateEvidence(change.path("依据"), sources, evidenceReview, AUTHOR_BOUNDARY.equals(reason));
+            String replacement = change.path("替换").asText();
+            int end = start + original.length();
+            if (replacement.isEmpty() && !useParagraphNumbers) {
+                int boundary = draft.lastIndexOf("\n\n", start);
+                int paragraphStart = boundary < 0 ? 0 : boundary + 2;
+                boundary = draft.indexOf("\n\n", end);
+                int paragraphEnd = boundary < 0 ? draft.length() : boundary;
+                if (start != paragraphStart || end != paragraphEnd) {
+                    throw invalid("局部删除不能扩大到整段：请引用整段并替换，保留其他成立内容");
+                }
+            }
+            edits.add(evidenceReview ? evidenceEdit(draft, start, end, replacement)
+                    : new Edit(start, end, replacement));
+        }
+        edits.sort(Comparator.comparingInt(Edit::start));
+        StringBuilder content = new StringBuilder();
+        int cursor = 0;
+        for (Edit edit : mergeDeletions(edits)) {
+            if (edit.start() < cursor) {
+                throw invalid("修改范围重叠");
+            }
+            content.append(draft, cursor, edit.start()).append(edit.replacement());
+            cursor = edit.end();
+        }
+        content.append(draft.substring(cursor));
+        if (content.toString().isBlank()) {
+            throw invalid("校验后没有可读回复");
+        }
+        return edits.isEmpty() ? draft : content.toString().replaceAll("\n{3,}", "\n\n").strip();
     }
 
     private static Edit evidenceEdit(String draft, int start, int end, String replacement) {
@@ -353,7 +370,7 @@ public final class ChapterReplyGrounding {
         }
     }
 
-    private static List<String> paragraphs(String content) {
+    static List<String> paragraphs(String content) {
         return Arrays.asList(content.split("\\n\\s*\\n"));
     }
 

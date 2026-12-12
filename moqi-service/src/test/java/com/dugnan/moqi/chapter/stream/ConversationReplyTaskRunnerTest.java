@@ -1004,6 +1004,7 @@ class ConversationReplyTaskRunnerTest {
         ArgumentCaptor<LlmRequest> requests = ArgumentCaptor.forClass(LlmRequest.class);
         verify(provider, org.mockito.Mockito.times(2)).stream(requests.capture(), any());
         var messages = requests.getAllValues().get(1).messages();
+        assertThat(requests.getAllValues().get(1).options().thinkingEnabled()).isTrue();
         assertThat(messages).extracting(LlmMessage::role)
                 .containsExactly(LlmRole.SYSTEM, LlmRole.USER, LlmRole.ASSISTANT, LlmRole.USER);
         assertThat(messages.get(0).content()).contains("缺少资料时保持原句");
@@ -1030,6 +1031,91 @@ class ConversationReplyTaskRunnerTest {
     }
 
     @Test
+    void retryOnlyRechecksRejectedParagraphAndPreservesValidatedCorrection() {
+        String draft = "方搬进来。\n\n陈头一回给人拆蟹。";
+        String first = """
+                {"修改":[{"段落":1,"原句":"方搬进来","替换":"陈搬进来","类别":"行动归属或范围",
+                "说明":"搬家主体相反","依据":[{"资料":1,"段落":1,"原文":"陈搬进来"}]},
+                {"段落":2,"原句":"头一回","替换":"好些年没","类别":"明确冲突",
+                "说明":"范围扩大","依据":[{"资料":1,"段落":1,"原文":"好些年了没"}]}]}
+                """;
+        String retry = """
+                {"修改":[{"段落":2,"原句":"头一回","替换":"好些年没","类别":"明确冲突",
+                "说明":"范围扩大","依据":[{"资料":1,"段落":1,"原文":"好些年没"}]}]}
+                """;
+        runReviewedReply(first, "chapter-reply-policy-v11", draft, retry, "陈搬进来，陈好些年没给人拆蟹。");
+        ArgumentCaptor<LlmRequest> requests = ArgumentCaptor.forClass(LlmRequest.class);
+        verify(provider, org.mockito.Mockito.times(3)).stream(requests.capture(), any());
+        var messages = requests.getAllValues().get(2).messages();
+        assertThat(messages.get(0).content()).contains("时点", "未知", "发起人", "接收人");
+        assertThat(messages.get(messages.size() - 1).content()).contains("只复核候选段落 2");
+        verify(eventPublisher).publishEvent(ChapterReplyEvent.delta(2L, 12L, 8L, "陈搬进来。\n\n陈好些年没给人拆蟹。"));
+    }
+
+    @Test
+    void v11RetriesAnEmptyLengthFailureWithoutThinkingOnTheSameBudget() {
+        runReviewedReply("", "chapter-reply-policy-v11", "仍在讨论。", "{\"修改\":[]}", "请讨论本章目标",
+                emptyLengthFailure());
+        ArgumentCaptor<LlmRequest> requests = ArgumentCaptor.forClass(LlmRequest.class);
+        verify(provider, org.mockito.Mockito.times(3)).stream(requests.capture(), any());
+        var initial = requests.getAllValues().get(1);
+        var retry = requests.getAllValues().get(2);
+        assertThat(initial.options().thinkingEnabled()).isTrue();
+        assertThat(retry.options().thinkingEnabled()).isFalse();
+        assertThat(retry.options().maxOutputTokens()).isEqualTo(initial.options().maxOutputTokens());
+        assertThat(retry.messages()).isEqualTo(initial.messages());
+        verify(eventPublisher).publishEvent(ChapterReplyEvent.delta(2L, 12L, 8L, "仍在讨论。"));
+    }
+
+    @Test
+    void v11NeverPublishesTruncatedJsonOrUsesAThirdAttempt() {
+        var partial = new CompletedCall(new LlmResponseMetadata(
+                "deepseek", "test-model", "max_tokens", 100, 200, 300, "request-1"));
+        runReviewedReply("{\"修改\":[]}", "chapter-reply-policy-v11", "候选。", "{\"修改\":[]}", "请讨论本章目标",
+                partial, partial);
+        verify(provider, org.mockito.Mockito.times(3)).stream(any(), any());
+        verify(messageMapper, never()).insert(any(ChapterConversationMessageEntity.class));
+    }
+
+    @Test
+    void v11DoesNotOverrideExplicitReasoningOnTruncation() {
+        var configured = new LlmExecutionConfig(new LlmProviderRuntimeConfig(
+                "deepseek", "https://api.deepseek.com", "test-key", "test-model", true, false, null),
+                new LlmExecutionConfigDescriptor("deepseek", "test-model", 1, 1));
+        when(userConfigService.requireAvailableExecutionConfig(ModelTaskRole.EVALUATION_REASONING))
+                .thenReturn(configured);
+        runReviewedReply("", "chapter-reply-policy-v11", "候选。", "{\"修改\":[]}", "请讨论本章目标",
+                emptyLengthFailure());
+        verify(provider, org.mockito.Mockito.times(2)).stream(any(), any());
+        verify(messageMapper, never()).insert(any(ChapterConversationMessageEntity.class));
+    }
+
+    @Test
+    void v11DoesNotRetryServiceFailuresEvenWithNoReviewText() {
+        runReviewedReply("", "chapter-reply-policy-v11", "候选。", "{\"修改\":[]}", "请讨论本章目标",
+                new FailedCall());
+        verify(provider, org.mockito.Mockito.times(2)).stream(any(), any());
+        verify(messageMapper, never()).insert(any(ChapterConversationMessageEntity.class));
+    }
+
+    @Test
+    void v11DoesNotRetryCanceledReviews() {
+        runReviewedReply("", "chapter-reply-policy-v11", "候选。", "{\"修改\":[]}", "请讨论本章目标",
+                new CanceledCall());
+        verify(provider, org.mockito.Mockito.times(2)).stream(any(), any());
+        verify(messageMapper, never()).insert(any(ChapterConversationMessageEntity.class));
+    }
+
+    private LlmStreamCall emptyLengthFailure() {
+        var result = new LlmStreamResult(LlmStreamStatus.FAILED,
+                new LlmResponseMetadata("deepseek", "test-model", "length", 100, 8192, 8292, "request-1"),
+                LlmProviderError.INVALID_RESPONSE);
+        LlmStreamCall call = org.mockito.Mockito.mock(LlmStreamCall.class);
+        when(call.await()).thenReturn(result);
+        return call;
+    }
+
+    @Test
     void frozenV7KeepsNonThinkingMainAndTwoReviewStages() {
         runReviewedReply("{\"修改\":[]}");
         ArgumentCaptor<LlmRequest> requests = ArgumentCaptor.forClass(LlmRequest.class);
@@ -1038,6 +1124,15 @@ class ConversationReplyTaskRunnerTest {
     }
 
     private void runReviewedReply(String review, String policyVersion) {
+        runReviewedReply(review, policyVersion, "已经决定起稿。",
+                review.contains("不存在") ? review : "{\"修改\":[]}", "请讨论本章目标");
+    }
+
+    private void runReviewedReply(String review, String policyVersion, String draft, String retry, String author,
+            LlmStreamCall... reviewCalls) {
+        ChapterConversationMessageEntity original = userMessage();
+        original.setContent(author);
+        when(messageMapper.selectById(11L)).thenReturn(original);
         AiTaskEntity task = task("queued", 0);
         task.setTaskInputJson("""
                 {"schemaVersion":3,"messageId":11,"conversationId":8,"replyMode":"explore","replyDepth":"balanced",
@@ -1054,9 +1149,8 @@ class ConversationReplyTaskRunnerTest {
         org.mockito.Mockito.doAnswer(invocation -> {
             java.util.function.Consumer<LlmStreamEvent> consumer = invocation.getArgument(1);
             int index = calls.getAndIncrement();
-            consumer.accept(new LlmStreamEvent.TextDelta(index == 0 ? "已经决定起稿。"
-                    : index == 1 || review.contains("不存在") ? review : "{\"修改\":[]}"));
-            return new CompletedCall();
+            consumer.accept(new LlmStreamEvent.TextDelta(index == 0 ? draft : index == 1 ? review : retry));
+            return index > 0 && index <= reviewCalls.length ? reviewCalls[index - 1] : new CompletedCall();
         }).when(provider).stream(any(), any());
         lenient().when(messageMapper.insert(any(ChapterConversationMessageEntity.class))).thenAnswer(invocation -> {
             ChapterConversationMessageEntity message = invocation.getArgument(0);
@@ -1070,7 +1164,8 @@ class ConversationReplyTaskRunnerTest {
         ArgumentCaptor<LlmRequest> requests = ArgumentCaptor.forClass(LlmRequest.class);
         verify(provider, org.mockito.Mockito.times(calls.get())).stream(requests.capture(), any());
         assertThat(requests.getAllValues().get(1).options().responseFormat()).isEqualTo(LlmResponseFormat.JSON_OBJECT);
-        int sourceIndex = "chapter-reply-policy-v10".equals(policyVersion) ? 1 : 2;
+        boolean evidence = List.of("chapter-reply-policy-v10", "chapter-reply-policy-v11").contains(policyVersion);
+        int sourceIndex = evidence ? 1 : 2;
         assertThat(requests.getAllValues().get(1).messages().get(sourceIndex).role()).isEqualTo(LlmRole.USER);
     }
 

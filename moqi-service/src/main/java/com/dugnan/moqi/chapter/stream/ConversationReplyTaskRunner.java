@@ -32,6 +32,7 @@ import com.dugnan.moqi.chapter.mapper.AiTaskMapper;
 import com.dugnan.moqi.chapter.mapper.ChapterConversationMessageMapper;
 import com.dugnan.moqi.chapter.policy.ConversationReplyPromptCompiler;
 import com.dugnan.moqi.chapter.policy.ChapterReplyGrounding;
+import com.dugnan.moqi.chapter.policy.ParagraphEvidenceReview;
 import com.dugnan.moqi.chapter.policy.ChapterDiscussionPromptV9;
 import com.dugnan.moqi.context.ConservativeTokenEstimator;
 import com.dugnan.moqi.chapter.policy.ConversationReplyTaskInputV1;
@@ -53,6 +54,7 @@ import com.dugnan.moqi.context.StoryContextTaskBindingService;
 import com.dugnan.moqi.llm.LlmCallContext;
 import com.dugnan.moqi.llm.LlmExecutionConfig;
 import com.dugnan.moqi.llm.LlmProvider;
+import com.dugnan.moqi.llm.LlmProviderError;
 import com.dugnan.moqi.llm.LlmProviderException;
 import com.dugnan.moqi.llm.LlmProviderFactory;
 import com.dugnan.moqi.llm.LlmMessage;
@@ -414,66 +416,103 @@ public class ConversationReplyTaskRunner {
                 : Math.min(outputLimit, ChapterReplyGrounding.OUTPUT_TOKENS);
         boolean combined = ChapterReplyGrounding.usesCombinedReview(taskInput);
         boolean evidenceReview = ChapterReplyGrounding.usesEvidenceReview(taskInput);
-        LlmRequest request = ChapterReplyGrounding.request(sources, draft, budget, factsOnly, combined, evidenceReview);
+        ParagraphEvidenceReview paragraphs = evidenceReview
+                && ParagraphEvidenceReview.POLICY_VERSION.equals(taskInput.policyVersion())
+                ? new ParagraphEvidenceReview(draft, sources, objectMapper()) : null;
+        LlmRequest request = paragraphs == null
+                ? ChapterReplyGrounding.request(sources, draft, budget, factsOnly, combined, evidenceReview)
+                : paragraphs.request(budget);
         if (THINKING_PROVIDER.equals(executionConfig.runtimeConfig().provider())) {
-            LlmOptions options = request.options();
-            request = new LlmRequest(request.messages(), new LlmOptions(options.maxOutputTokens(),
-                    options.temperature(), options.stopSequences(), options.responseFormat(),
-                    !Boolean.FALSE.equals(executionConfig.runtimeConfig().thinkingEnabled())));
+            boolean enabled = !Boolean.FALSE.equals(executionConfig.runtimeConfig().thinkingEnabled());
+            request = withReviewThinking(request, enabled);
         }
-        ConservativeTokenEstimator estimator = new ConservativeTokenEstimator();
-        int inputTokens = request.messages().stream().mapToInt(message -> estimator.estimate(message.content()) + 8).sum();
-        if (inputTokens + budget > (contextLimit == null ? DEFAULT_CONTEXT_WINDOW_TOKENS : contextLimit)) {
-            throw new StructuredOutputException("上下文不足以完整校验回复，请缩小本轮讨论范围");
-        }
-        Map<String, Object> stage = new LinkedHashMap<>();
         String phase = combined ? "combined" : factsOnly ? "facts" : "judgement";
-        stage.put("phase", phase);
-        stage.put("request", request);
-        stage.put("draft", draft);
+        List<Map<String, Object>> attempts = new ArrayList<>();
+        Map<String, Object> stage = reviewStageAudit(phase, request, draft, attempts);
         stages.add(stage);
         audit.put("status", "pending");
         saveReview(task, audit);
-        List<Map<String, Object>> attempts = new ArrayList<>();
-        stage.put("attempts", attempts);
         for (int attempt = 1; attempt <= MAX_REVIEW_ATTEMPTS; attempt++) {
             ensureRunning(task);
+            validateReviewBudget(request, budget, contextLimit);
             Map<String, Object> record = new LinkedHashMap<>();
-            String raw = requestReview(task, state, taskInput, snapshot, executionConfig, request,
-                    attempt, phase, record);
             record.put("request", request);
-            record.put("raw", raw);
             attempts.add(record);
-            stage.put("raw", raw);
-            audit.put("status", "received");
-            saveReview(task, audit);
             try {
+                String raw = requestReview(task, state, taskInput, snapshot, executionConfig, request,
+                        attempt, phase, record);
+                stage.put("raw", raw);
+                audit.put("status", "received");
+                saveReview(task, audit);
                 if (factsOnly) {
                     validateFactReviewScope(raw);
                 }
-                String content = ChapterReplyGrounding.apply(draft, raw, sources, objectMapper(),
-                        combined, evidenceReview);
+                String content = paragraphs == null
+                        ? ChapterReplyGrounding.apply(draft, raw, sources, objectMapper(), combined, evidenceReview)
+                        : paragraphs.apply(raw);
+                if (paragraphs != null) {
+                    record.put("acceptedParagraphs", paragraphs.acceptedParagraphs());
+                }
                 stage.put("status", "validated");
                 stage.put("content", content);
                 saveReview(task, audit);
                 ensureRunning(task);
                 return content;
-            } catch (StructuredOutputException invalid) {
+            } catch (StructuredOutputException | ConversationReplyTruncatedException invalid) {
                 record.put("error", invalid.getMessage());
+                if (paragraphs != null) {
+                    record.put("acceptedParagraphs", paragraphs.acceptedParagraphs());
+                }
                 audit.put("status", "invalid");
                 saveReview(task, audit);
                 if (attempt == MAX_REVIEW_ATTEMPTS) {
                     throw invalid;
                 }
-                List<LlmMessage> retryMessages = new ArrayList<>(request.messages());
-                retryMessages.add(new LlmMessage(LlmRole.SYSTEM,
-                        "上次结果未通过程序校验：" + invalid.getMessage()
-                                + retryInstructions(evidenceReview, combined)
-                                + "保留成立的内容，不要因为它是文学解读而删除。"));
-                request = new LlmRequest(retryMessages, request.options());
+                if (invalid instanceof ConversationReplyTruncatedException) {
+                    if (paragraphs == null || executionConfig.runtimeConfig().thinkingEnabled() != null
+                            || !Boolean.TRUE.equals(request.options().thinkingEnabled())) {
+                        throw invalid;
+                    }
+                    request = withReviewThinking(request, false);
+                } else {
+                    String instructions = paragraphs == null
+                            ? retryInstructions(evidenceReview, combined) : paragraphs.retryInstructions();
+                    request = retryReviewRequest(request, invalid.getMessage(), instructions);
+                }
             }
         }
         throw new IllegalStateException("章节回复校验未完成");
+    }
+
+    private Map<String, Object> reviewStageAudit(String phase, LlmRequest request, String draft,
+            List<Map<String, Object>> attempts) {
+        Map<String, Object> stage = new LinkedHashMap<>();
+        stage.put("phase", phase);
+        stage.put("request", request);
+        stage.put("draft", draft);
+        stage.put("attempts", attempts);
+        return stage;
+    }
+
+    private LlmRequest retryReviewRequest(LlmRequest request, String error, String instructions) {
+        List<LlmMessage> messages = new ArrayList<>(request.messages());
+        messages.add(new LlmMessage(LlmRole.SYSTEM, "上次结果未通过程序校验：" + error + instructions
+                + "保留成立的内容，不要因为它是文学解读而删除。"));
+        return new LlmRequest(messages, request.options());
+    }
+
+    private LlmRequest withReviewThinking(LlmRequest request, boolean enabled) {
+        LlmOptions options = request.options();
+        return new LlmRequest(request.messages(), new LlmOptions(options.maxOutputTokens(),
+                options.temperature(), options.stopSequences(), options.responseFormat(), enabled));
+    }
+
+    private void validateReviewBudget(LlmRequest request, int budget, Integer contextLimit) {
+        ConservativeTokenEstimator estimator = new ConservativeTokenEstimator();
+        int tokens = request.messages().stream().mapToInt(message -> estimator.estimate(message.content()) + 8).sum();
+        if (tokens + budget > (contextLimit == null ? DEFAULT_CONTEXT_WINDOW_TOKENS : contextLimit)) {
+            throw new StructuredOutputException("上下文不足以完整校验回复，请缩小本轮讨论范围");
+        }
     }
 
     private String retryInstructions(boolean evidenceReview, boolean combined) {
@@ -519,11 +558,19 @@ public class ConversationReplyTaskRunner {
         state.call = next;
         LlmStreamResult review = next.await();
         ensureRunning(task);
-        ensureCompleted(review);
-        ensureCompleteReviewText(review);
+        auditAttempt.put("raw", raw.toString());
         if (review.metadata() != null) {
             auditAttempt.put("callId", review.metadata().modelCallId());
+            auditAttempt.put("finishReason", review.metadata().finishReason());
         }
+        // 推理耗尽输出额度时可能没有任何正文，适配器会同时报告响应无效和长度截断。
+        boolean emptyReview = review.status() == LlmStreamStatus.FAILED
+                && review.error() == LlmProviderError.INVALID_RESPONSE
+                && ParagraphEvidenceReview.POLICY_VERSION.equals(taskInput.policyVersion());
+        if (review.status() == LlmStreamStatus.COMPLETED || emptyReview) {
+            ensureCompleteReviewText(review);
+        }
+        ensureCompleted(review);
         return raw.toString();
     }
 
@@ -902,6 +949,9 @@ public class ConversationReplyTaskRunner {
     }
 
     private String groundingVersion(ConversationReplyTaskInputV1 input) {
+        if (ParagraphEvidenceReview.POLICY_VERSION.equals(input.policyVersion())) {
+            return ParagraphEvidenceReview.TEMPLATE_VERSION;
+        }
         if (ChapterReplyGrounding.usesEvidenceReview(input)) {
             return "chapter-reply-grounding-v4";
         }
