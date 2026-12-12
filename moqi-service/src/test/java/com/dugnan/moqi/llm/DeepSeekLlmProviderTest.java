@@ -26,7 +26,7 @@ import org.junit.jupiter.api.Test;
 class DeepSeekLlmProviderTest {
 
     private static final String TEST_API_KEY = "test-only-provider-key";
-    private static final String MODEL = "deepseek-v4-flash";
+    private static final String MODEL = "deepseek-flash";
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 
     private HttpServer server;
@@ -158,7 +158,7 @@ class DeepSeekLlmProviderTest {
                     "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"私有分析\"}}]}\n\n"
                             + "data: {\"id\":\"stream-test\",\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\n\n"
                             + "data: {\"id\":\"stream-test\",\"choices\":[{\"delta\":{\"content\":\"，墨契\"}}]}\n\n"
-                            + "data: {\"id\":\"stream-test\",\"model\":\"deepseek-v4-flash\","
+                            + "data: {\"id\":\"stream-test\",\"model\":\"deepseek-flash\","
                             + "\"choices\":[{\"delta\":{\"content\":\"\"},\"finish_reason\":\"stop\"}],"
                             + "\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":3,\"total_tokens\":10,\"completion_tokens_details\":{\"reasoning_tokens\":2}}}\n\n"
                             + "data: [DONE]\n\n");

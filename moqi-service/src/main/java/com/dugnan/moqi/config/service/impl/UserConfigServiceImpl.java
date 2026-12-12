@@ -68,7 +68,9 @@ public class UserConfigServiceImpl implements UserConfigService {
     private static final String DEEPSEEK_PROVIDER_NAME = "DeepSeek";
     private static final String API_KEY_CREDENTIAL_TYPE = "api_key";
     private static final String DEEPSEEK_BASE_URL = "https://api.deepseek.com";
-    private static final String DEFAULT_MODEL = "deepseek-v4-flash";
+    private static final String MODEL_FIELD = "defaultModel";
+    private static final String DEFAULT_MODEL = "deepseek-flash";
+    private static final String LEGACY_FLASH = "deepseek-v4-flash";
     private static final String NOT_TESTED = "not_tested";
     private static final Set<String> ALLOWED_MODELS = Set.of(DEFAULT_MODEL, "deepseek-v4-pro");
     private static final String MASKED_KEY_SUFFIX = "masked";
@@ -255,7 +257,7 @@ public class UserConfigServiceImpl implements UserConfigService {
             throw versionConflict();
         }
         JsonNode configValue = parse(entity.getConfigValue());
-        String model = text(configValue, "defaultModel");
+        String model = effectiveModel(configValue);
         CredentialSummary credential = credentialService.summary(readCredential(key, configValue));
         if (!credential.configured() || !validModel(key, text(configValue, BASE_URL), model)) {
             throw badRequest("DeepSeek 模型尚未配置");
@@ -372,6 +374,14 @@ public class UserConfigServiceImpl implements UserConfigService {
         return key.endsWith("_reasoning") || "model.role.discussion_deep".equals(key);
     }
 
+    private String effectiveModel(JsonNode config) {
+        String model = text(config, MODEL_FIELD);
+        if (DEEPSEEK_BASE_URL.equals(text(config, BASE_URL)) && LEGACY_FLASH.equals(model)) {
+            return DEFAULT_MODEL;
+        }
+        return model;
+    }
+
     private boolean validModel(String key, String endpoint, String model) {
         if (DEEPSEEK_BASE_URL.equals(endpoint)) {
             return model != null && ALLOWED_MODELS.contains(model);
@@ -387,7 +397,7 @@ public class UserConfigServiceImpl implements UserConfigService {
         String provider = text(configValue, "provider");
         String providerName = text(configValue, "providerName");
         String baseUrl = text(configValue, BASE_URL);
-        String activeModel = text(configValue, "defaultModel");
+        String activeModel = effectiveModel(configValue);
         boolean isConfigured = credential.configured()
                 && DEEPSEEK_PROVIDER.equals(provider)
                 && DEEPSEEK_PROVIDER_NAME.equals(providerName)
@@ -432,10 +442,6 @@ public class UserConfigServiceImpl implements UserConfigService {
                 "lastTestStatus",
                 "lastError",
                 "lastTestedAt"));
-        String model = text(normalized, "defaultModel");
-        if (!StringUtils.hasText(model)) {
-            model = DEFAULT_MODEL;
-        }
         if (MODEL_ROLE_KEYS.contains(key)) {
             String endpoint = submitted.path(BASE_URL).asText(DEEPSEEK_BASE_URL);
             if (!trustedRoleEndpoints.contains(endpoint) || !endpoint.startsWith(HTTPS_PREFIX)) {
@@ -468,12 +474,17 @@ public class UserConfigServiceImpl implements UserConfigService {
         } else {
             normalized.put(BASE_URL, DEEPSEEK_BASE_URL);
         }
-        if (!validModel(key, normalized.path(BASE_URL).asText(), model)) {
+        String endpoint = normalized.path(BASE_URL).asText();
+        String model = effectiveModel(normalized);
+        if (!StringUtils.hasText(model)) {
+            model = DEEPSEEK_BASE_URL.equals(endpoint) ? DEFAULT_MODEL : LEGACY_FLASH;
+        }
+        if (!validModel(key, endpoint, model)) {
             throw badRequest("当前端点不支持指定的 defaultModel");
         }
         normalized.put("provider", DEEPSEEK_PROVIDER);
         normalized.put("providerName", DEEPSEEK_PROVIDER_NAME);
-        normalized.put("defaultModel", model);
+        normalized.put(MODEL_FIELD, model);
         normalized.put("lastTestStatus", NOT_TESTED);
         return normalized;
     }
@@ -487,6 +498,10 @@ public class UserConfigServiceImpl implements UserConfigService {
      */
     private JsonNode sanitizeModelConfig(JsonNode stored, CredentialSummary credential) {
         ObjectNode sanitized = (ObjectNode) sanitize(stored);
+        String model = effectiveModel(stored);
+        if (model != null) {
+            sanitized.put(MODEL_FIELD, model);
+        }
         sanitized.put("apiKeyConfigured", credential.configured());
         if (credential.configured()) {
             sanitized.put("apiKeyMasked", credential.maskedValue());
@@ -518,7 +533,7 @@ public class UserConfigServiceImpl implements UserConfigService {
                 text(configValue, "provider"),
                 text(configValue, BASE_URL),
                 credentialService.requirePlaintext(readCredential(key, configValue)),
-                text(configValue, "defaultModel"),
+                effectiveModel(configValue),
                 MODEL_ROLE_KEYS.contains(key) ? configValue.path(THINKING).asBoolean(false) : null,
                 ModelTaskRole.EMBEDDING.configKey().equals(key),
                 MODEL_ROLE_KEYS.contains(key) ? text(configValue, EFFORT) : null);
