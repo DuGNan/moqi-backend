@@ -1131,6 +1131,52 @@ class ConversationReplyTaskRunnerTest {
     }
 
     @Test
+    void checkedPreviewKeepsValidSentenceOnRetryWithinTheSameParagraph() {
+        String draft = "甲替乙开了门。钥匙是甲送的。我读到了一点迟疑。";
+        String author = "乙替甲开了门。钥匙是丙送的。你读到了什么？";
+        String first = """
+                {"修改":[{"句":1,"错处":"甲替乙开了门","替换":"乙替甲开了门","类别":"行动归属或范围",
+                "说明":"开门方向反了","依据":[{"资料":1,"段落":1,"原文":"乙替甲开了门"}]},
+                {"句":2,"错处":"甲送的","替换":"丙送的","类别":"明确冲突",
+                "说明":"送礼人是丙","依据":[{"资料":1,"段落":1,"原文":"丙给的"}]}]}
+                """;
+        String retry = """
+                {"修改":[{"句":2,"错处":"甲送的","替换":"丙送的","类别":"明确冲突",
+                "说明":"送礼人是丙","依据":[{"资料":1,"段落":1,"原文":"钥匙是丙送的"}]}]}
+                """;
+        runReviewedReply(first, "chapter-reply-policy-v13", draft, retry, author);
+        ArgumentCaptor<LlmRequest> requests = ArgumentCaptor.forClass(LlmRequest.class);
+        verify(provider, org.mockito.Mockito.times(3)).stream(requests.capture(), any());
+        var generation = requests.getAllValues().get(0).messages();
+        assertThat(generation.get(0).content()).contains("只答作者本轮关心的问题");
+        assertThat(generation.get(1)).isEqualTo(new LlmMessage(LlmRole.USER, author));
+        var review = requests.getAllValues().get(1).messages();
+        assertThat(review).extracting(LlmMessage::role)
+                .containsExactly(LlmRole.SYSTEM, LlmRole.USER, LlmRole.ASSISTANT, LlmRole.USER);
+        assertThat(review.get(1).content()).isEqualTo("【资料 1】\n【段落 1】\n" + author);
+        assertThat(review.get(2).content()).contains("【候选句 1】", "【候选句 2】", "【候选句 3】");
+        var second = requests.getAllValues().get(2).messages();
+        assertThat(second.subList(0, review.size())).isEqualTo(review);
+        assertThat(second.get(review.size()).content()).contains("只复核候选句 2");
+        verify(eventPublisher).publishEvent(ChapterReplyEvent.delta(2L, 12L, 8L,
+                "乙替甲开了门。钥匙是丙送的。我读到了一点迟疑。"));
+    }
+
+    @Test
+    void sentenceReviewNeverPublishesAnUnvalidatedDraftOrAddsAnotherAttempt() {
+        runReviewedReply("", "chapter-reply-policy-v13", "甲没有回应。", "{\"修改\":[{\"句\":7}]}",
+                "甲点了一下头。", emptyLengthFailure());
+        ArgumentCaptor<LlmRequest> requests = ArgumentCaptor.forClass(LlmRequest.class);
+        verify(provider, org.mockito.Mockito.times(3)).stream(requests.capture(), any());
+        LlmRequest first = requests.getAllValues().get(1);
+        LlmRequest retry = requests.getAllValues().get(2);
+        assertThat(first.options().thinkingEnabled()).isTrue();
+        assertThat(retry.options().thinkingEnabled()).isFalse();
+        assertThat(retry.messages()).isEqualTo(first.messages());
+        verify(messageMapper, never()).insert(any(ChapterConversationMessageEntity.class));
+    }
+
+    @Test
     void frozenV7KeepsNonThinkingMainAndTwoReviewStages() {
         runReviewedReply("{\"修改\":[]}");
         ArgumentCaptor<LlmRequest> requests = ArgumentCaptor.forClass(LlmRequest.class);
@@ -1180,7 +1226,7 @@ class ConversationReplyTaskRunnerTest {
         verify(provider, org.mockito.Mockito.times(calls.get())).stream(requests.capture(), any());
         assertThat(requests.getAllValues().get(1).options().responseFormat()).isEqualTo(LlmResponseFormat.JSON_OBJECT);
         boolean evidence = List.of("chapter-reply-policy-v10", "chapter-reply-policy-v11",
-                "chapter-reply-policy-v12-evidence").contains(policyVersion);
+                "chapter-reply-policy-v12-evidence", "chapter-reply-policy-v13").contains(policyVersion);
         int sourceIndex = evidence ? 1 : 2;
         assertThat(requests.getAllValues().get(1).messages().get(sourceIndex).role()).isEqualTo(LlmRole.USER);
     }
