@@ -9,6 +9,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -21,9 +22,13 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import com.dugnan.moqi.common.api.ErrorCode;
 import com.dugnan.moqi.common.exception.BusinessException;
@@ -562,7 +567,7 @@ class UserConfigServiceImplTest {
         assertThat(result.configured()).isTrue();
         assertThat(result.available()).isFalse();
         assertThat(result.lastTestStatus()).isEqualTo("not_tested");
-        assertThat(result.activeModel()).isEqualTo("deepseek-v4-flash");
+        assertThat(result.activeModel()).isEqualTo("deepseek-flash");
         assertThat(result.configVersion()).isEqualTo(1);
     }
 
@@ -587,7 +592,7 @@ class UserConfigServiceImplTest {
 
         assertThat(result.baseUrl()).isEqualTo("https://api.deepseek.com");
         assertThat(result.apiKey()).isEqualTo(TEST_API_KEY);
-        assertThat(result.model()).isEqualTo("deepseek-v4-flash");
+        assertThat(result.model()).isEqualTo("deepseek-flash");
     }
 
     /**
@@ -658,6 +663,10 @@ class UserConfigServiceImplTest {
         assertThat(result.lastError()).isNull();
         assertThat(result.checkedAt()).isNotNull();
         assertThat(result.configVersion()).isEqualTo(3);
+        assertThat(result.activeModel()).isEqualTo("deepseek-flash");
+        verify(providerFactory).createObserved(org.mockito.ArgumentMatchers.argThat(config ->
+                "deepseek-flash".equals(config.runtimeConfig().model())
+                        && "deepseek-flash".equals(config.descriptor().model())), any());
         verify(provider).testConnection();
     }
 
@@ -743,6 +752,63 @@ class UserConfigServiceImplTest {
         assertThat(request.toString())
                 .contains("apiKey=****", "configValue=****")
                 .doesNotContain(TEST_API_KEY, "private-value");
+    }
+
+    @Test
+    void exposesOfficialNameWithoutChangingStoredConnectionOrCredentialVersions() {
+        configureStoredCredential();
+        UserConfigEntity active = deepSeekConfig(7);
+        active.setConfigValue(active.getConfigValue().replace("not_tested", "success"));
+        when(configMapper.selectList(any())).thenReturn(List.of(active));
+
+        var detail = service.getConfig("model.active");
+        var status = service.getModelStatus();
+        var execution = service.requireAvailableExecutionConfig();
+
+        assertThat(detail.configValue().path("defaultModel").asText()).isEqualTo("deepseek-flash");
+        assertThat(status.activeModel()).isEqualTo("deepseek-flash");
+        assertThat(status.available()).isTrue();
+        assertThat(execution.descriptor().model()).isEqualTo(status.activeModel());
+        assertThat(execution.descriptor().configVersion()).isEqualTo(7);
+        assertThat(execution.descriptor().credentialVersion()).isEqualTo(1);
+        assertThat(active.getConfigValue()).contains("deepseek-v4-flash");
+        verify(configMapper, never()).update(any(), any());
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"deepseek-v4-flash", "deepseek-flash"})
+    void savesCanonicalFlashNameForOfficialEndpoint(String requested) {
+        when(configMapper.selectList(any())).thenReturn(List.of());
+        when(configMapper.insert(any(UserConfigEntity.class))).thenReturn(1);
+        var value = objectMapper.createObjectNode();
+        if (requested != null) {
+            value.put("defaultModel", requested);
+        }
+        service.updateConfig("model.active", new UpdateUserConfigRequest(0, value, null, null));
+        verify(configMapper).insert(org.mockito.ArgumentMatchers.<UserConfigEntity>argThat(entity ->
+                entity.getConfigValue().contains("\"defaultModel\":\"deepseek-flash\"")));
+    }
+
+    @Test
+    void normalizesOnlyOfficialRoleAndKeepsThinkingMode() {
+        configureStoredCredential();
+        String key = ModelTaskRole.EVALUATION_REASONING.configKey();
+        String customUrl = "https://example.invalid";
+        ReflectionTestUtils.setField(service, "trustedRoleEndpoints", Set.of("https://api.deepseek.com", customUrl));
+        String json = """
+                {"provider":"deepseek","providerName":"DeepSeek","baseUrl":"https://api.deepseek.com",
+                "defaultModel":"deepseek-v4-flash","lastTestStatus":"success","thinkingEnabled":true}
+                """;
+        when(configMapper.selectList(any())).thenReturn(List.of(config(101L, key, json, 2)),
+                List.of(config(102L, key, json.replace("https://api.deepseek.com", customUrl), 3)));
+
+        var official = service.requireAvailableExecutionConfig(ModelTaskRole.EVALUATION_REASONING);
+        var custom = service.requireAvailableExecutionConfig(ModelTaskRole.EVALUATION_REASONING);
+        assertThat(official.runtimeConfig().model()).isEqualTo("deepseek-flash");
+        assertThat(official.runtimeConfig().thinkingEnabled()).isTrue();
+        assertThat(custom.runtimeConfig().model()).isEqualTo("deepseek-v4-flash");
+        assertThat(custom.runtimeConfig().baseUrl()).isEqualTo(customUrl);
     }
 
     @Test
