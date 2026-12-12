@@ -73,6 +73,95 @@ class ChapterReplyGroundingTest {
     }
 
     @Test
+    void unknownCurrentStateCannotBeDeletedUsingAnEarlierObservation() {
+        String draft = "当时还有半杯水；现在剩多少不清楚。";
+        var material = List.of(new LlmMessage(LlmRole.SYSTEM, "当时还有半杯水。"));
+        var review = new ParagraphEvidenceReview(draft, material, mapper);
+        String removal = """
+                {"修改":[{"段落":1,"原句":"现在剩多少不清楚。","替换":"","类别":"行动归属或范围",
+                "依据":[{"资料":1,"段落":1,"原文":"当时还有半杯水。"}],"说明":"选段没有提及现状"}]}
+                """;
+        assertThatThrownBy(() -> review.apply(removal)).hasMessageContaining("非空替换");
+        assertThat(review.apply("{\"修改\":[]}")).isEqualTo(draft);
+    }
+
+    @Test
+    void retryCannotOverwriteAcceptedOrPreviouslyUntouchedParagraphs() {
+        var review = new ParagraphEvidenceReview("甲腾出位置。\n\n甲接过。\n\n保留判断。", sources, mapper);
+        String edit = """
+                {"段落":1,"原句":"甲腾出位置。","替换":"乙腾出位置。","类别":"明确冲突",
+                "依据":[{"资料":1,"段落":1,"原文":"乙腾出位置。"}],"说明":"主语错误"}
+                """;
+        String initial = "{\"修改\":[" + edit + ",{\"段落\":2}]}";
+        assertThatThrownBy(() -> review.apply(initial)).hasMessageContaining("原句");
+        assertThat(review.acceptedParagraphs()).containsExactly(1);
+        String untouched = edit.replace("\"段落\":1,\"原句\"", "\"段落\":3,\"原句\"")
+                .replace("甲腾出位置。", "保留判断。");
+        String retry = "{\"修改\":[" + edit.replace("乙腾出位置。\",\"类别", "被改写。\",\"类别")
+                + "," + untouched + "]}";
+        assertThat(review.apply(retry)).isEqualTo("乙腾出位置。\n\n甲接过。\n\n保留判断。");
+    }
+
+    @Test
+    void distinguishesRequestFromSubsequentGiftAndPreservesReading() {
+        String draft = "甲先开口要了水，后来主动把水递给乙。这个来回很自然。";
+        var material = List.of(new LlmMessage(LlmRole.USER, "甲要了一杯水，见乙口渴，主动把水给乙。"));
+        var review = new ParagraphEvidenceReview(draft, material, mapper);
+        assertThat(review.request(4096).messages().get(0).content())
+                .contains("前一步开口不能反证后一步出于自发", "不能只引用索取那半句", "换成本段主语");
+        assertThat(review.apply("{\"修改\":[]}")).isEqualTo(draft);
+    }
+
+    @Test
+    void changingTheFirstActorRequiresAccountingForTheRestOfThatSentence() {
+        String draft = "她后来主动提议。甲先去外地，回来后又提议修桥。这个念头很动人。";
+        var facts = List.of(new LlmMessage(LlmRole.USER, "乙先去外地。甲提议修桥。"));
+        var review = new ParagraphEvidenceReview(draft, facts, mapper);
+        String partial = """
+                {"修改":[{"段落":1,"原句":"甲先去外地","替换":"乙先去外地","类别":"行动归属或范围",
+                "依据":[{"资料":1,"段落":1,"原文":"乙先去外地"}],"说明":"出门的是乙"}]}
+                """;
+        assertThatThrownBy(() -> review.apply(partial)).hasMessageContaining("引用到句末");
+        assertThat(review.acceptedParagraphs()).isEmpty();
+        String correction = """
+                {"修改":[{"段落":1,"原句":"甲先去外地，回来后又提议修桥。","替换":"乙先去外地，后来甲提议修桥。",
+                "类别":"行动归属或范围","依据":[{"资料":1,"段落":1,"原文":"乙先去外地。甲提议修桥。"}],"说明":"两人动作不同"}]}
+                """;
+        assertThat(review.apply(correction)).isEqualTo("她后来主动提议。乙先去外地，后来甲提议修桥。这个念头很动人。");
+        assertThat(review.request(4096).messages().get(0).content()).contains("直接回答", "结论与依据矛盾时一起改正");
+    }
+
+    @Test
+    void allowsIndependentActionCorrectionEndingAtEitherSideOfSemicolon() {
+        String draft = "说得通。甲先要了水，随后给乙倒水，都是甲递给乙；这段很自然。";
+        var facts = List.of(new LlmMessage(LlmRole.USER, "甲先要水，又给乙倒水。"));
+        for (String separator : List.of("", "；")) {
+            var review = new ParagraphEvidenceReview(draft, facts, mapper);
+            String raw = """
+                    {"修改":[{"段落":1,"原句":"甲先要了水，随后给乙倒水，都是甲递给乙%s",
+                    "替换":"甲先要水，随后主动给乙倒水%s","类别":"行动归属或范围",
+                    "依据":[{"资料":1,"段落":1,"原文":"甲先要水，又给乙倒水。"}],"说明":"索取和递出方向不同"}]}
+                    """.formatted(separator, separator);
+            assertThat(review.apply(raw)).isEqualTo("说得通。甲先要水，随后主动给乙倒水；这段很自然。");
+        }
+    }
+
+    @Test
+    void unlocatableEditRequiresRecheckingAllUnlockedParagraphs() {
+        var review = new ParagraphEvidenceReview("甲腾出位置。\n\n甲接过。\n\n甲腾出位置。", sources, mapper);
+        String edit = """
+                {"段落":1,"原句":"甲腾出位置。","替换":"乙腾出位置。","类别":"明确冲突",
+                "依据":[{"资料":1,"段落":1,"原文":"乙腾出位置。"}],"说明":"主语错误"}
+                """;
+        String first = "{\"修改\":[" + edit + ",{\"段落\":2},{\"段落\":999}]}";
+        assertThatThrownBy(() -> review.apply(first)).hasMessageContaining("编号无效");
+        assertThat(review.acceptedParagraphs()).containsExactly(1);
+        assertThat(review.retryInstructions()).contains("重新核对原候选");
+        String retry = "{\"修改\":[" + edit.replace("\"段落\":1,\"原句\"", "\"段落\":3,\"原句\"") + "]}";
+        assertThat(review.apply(retry)).isEqualTo("乙腾出位置。\n\n甲接过。\n\n乙腾出位置。");
+    }
+
+    @Test
     void evidenceReviewPreservesUnverifiedPriorFactAndReasonableReading() {
         String draft = "方叙在昆明长大。此处的递碗可以读成一次主动回应。";
         var request = ChapterReplyGrounding.request(sources, draft, 4096, false, true, true);

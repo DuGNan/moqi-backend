@@ -165,7 +165,7 @@ public class DefaultReplyPolicyResolver implements ReplyPolicyResolver {
         if (!discussionIntentPreview || !ChapterDiscussionPromptV8.isSingleDirectionDiscussion(mode, scope, null)) {
             return POLICY_VERSION;
         }
-        return discussionEvidencePreview ? ChapterReplyGrounding.EVIDENCE_POLICY_VERSION
+        return discussionEvidencePreview ? ParagraphEvidenceReview.POLICY_VERSION
                 : ChapterDiscussionPromptV9.POLICY_VERSION;
     }
 

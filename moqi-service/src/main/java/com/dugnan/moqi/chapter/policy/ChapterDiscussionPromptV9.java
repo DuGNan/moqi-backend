@@ -36,7 +36,8 @@ public final class ChapterDiscussionPromptV9 {
     }
 
     static boolean supports(String version) {
-        return POLICY_VERSION.equals(version) || ChapterReplyGrounding.EVIDENCE_POLICY_VERSION.equals(version);
+        return POLICY_VERSION.equals(version) || ChapterReplyGrounding.EVIDENCE_POLICY_VERSION.equals(version)
+                || ParagraphEvidenceReview.POLICY_VERSION.equals(version);
     }
 
     public static List<LlmMessage> generationMessages(List<StoryContextItem> items) {
