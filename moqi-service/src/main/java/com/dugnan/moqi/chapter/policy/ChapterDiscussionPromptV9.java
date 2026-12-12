@@ -30,9 +30,13 @@ public final class ChapterDiscussionPromptV9 {
     }
 
     public static boolean applies(ConversationReplyTaskInputV1 input) {
-        return POLICY_VERSION.equals(input.policyVersion())
+        return supports(input.policyVersion())
                 && ChapterDiscussionPromptV8.isSingleDirectionDiscussion(
                         input.replyMode(), input.replyScope(), input.proseObjectId());
+    }
+
+    static boolean supports(String version) {
+        return POLICY_VERSION.equals(version) || ChapterReplyGrounding.EVIDENCE_POLICY_VERSION.equals(version);
     }
 
     public static List<LlmMessage> generationMessages(List<StoryContextItem> items) {

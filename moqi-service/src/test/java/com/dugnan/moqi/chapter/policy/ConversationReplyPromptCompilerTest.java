@@ -87,6 +87,11 @@ class ConversationReplyPromptCompilerTest {
         assertThat(compiler.compile(preview, "你说说他们各自做了什么，今天讨论到这里。"))
                 .contains("作者在收束讨论")
                 .doesNotContain("若问是否有缺口");
+        var evidencePreview = input(ReplyMode.EXPLORE, ReplyDepth.BALANCED, explore,
+                ChapterReplyGrounding.EVIDENCE_POLICY_VERSION);
+        assertThat(compiler.compile(evidencePreview, "她接过钥匙，只说晚上见。"))
+                .isEqualTo(compiler.compile(preview, "她接过钥匙，只说晚上见。"));
+        assertThat(ChapterReplyGrounding.usesEvidenceReview(evidencePreview)).isTrue();
         assertThat(ChapterReplyGrounding.usesCombinedReview(preview)).isTrue();
         assertThat(ChapterReplyGrounding.required(input(ReplyMode.EXPLORE, ReplyDepth.BALANCED, explore))).isFalse();
         assertThat(compiler.compile(input(ReplyMode.DRAFT, ReplyDepth.BALANCED, scope(ReplyMode.DRAFT),
