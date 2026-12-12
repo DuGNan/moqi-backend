@@ -112,6 +112,43 @@ class ConversationReplyPromptCompilerTest {
     }
 
     @Test
+    void keepsFeedbackAndJudgmentWhenTheAuthorClosesTheConversation() {
+        var preview = input(ReplyMode.EXPLORE, ReplyDepth.BALANCED, scope(ReplyMode.EXPLORE),
+                ChapterDiscussionPromptV12.EVIDENCE_POLICY_VERSION);
+        String text = "你说两个人都让了一步，我没太听明白。她让在哪？先只谈判断。今天就聊到这里。";
+        assertThat(compiler.compile(preview, text))
+                .contains("先把那句话讲明白", "只给阅读判断", "答完前面的疑问就停")
+                .doesNotContain("分别说各自主动做了什么", "挑一个已经给出的动作");
+        assertThat(ChapterReplyGrounding.usesParagraphReview(preview)).isTrue();
+        assertThat(ChapterReplyGrounding.usesEvidenceReview(preview)).isTrue();
+    }
+
+    @Test
+    void keepsTheWritingGoalAndAllowsJudgmentWithoutForcingAGap() {
+        var scope = scope(ReplyMode.EXPLORE);
+        var preview = input(ReplyMode.EXPLORE, ReplyDepth.BALANCED, scope, ChapterDiscussionPromptV12.POLICY_VERSION);
+        var reviewed = input(ReplyMode.EXPLORE, ReplyDepth.BALANCED, scope,
+                ChapterDiscussionPromptV12.EVIDENCE_POLICY_VERSION);
+        String text = "他把伞放在门外。我想让人觉得她记得那个约定。";
+        assertThat(compiler.compile(preview, text)).isEqualTo(compiler.compile(reviewed, text))
+                .contains("本轮只回答这一句", "省去双方都知道的经过", "不提问、不列建议")
+                .doesNotContain("先把那句话讲明白", "只给阅读判断", "作者要结束讨论");
+        assertThat(compiler.compile(preview, "有哪一处还没立住。只谈判断。")).contains("可以没有缺口");
+        assertThat(compiler.compile(preview, "我不只谈判断，还想谈改法。")).doesNotContain("不给补写方案");
+        assertThat(compiler.compile(preview, "他问她：“你还来吗？”我想写他的迟疑。"))
+                .contains("本轮只回答这一句");
+        assertThat(compiler.compile(preview, "他把伞递给她，自己先走。"))
+                .contains("本轮只给一处读感");
+        assertThat(compiler.compile(preview, "你觉得这里转得急吗？"))
+                .contains("只答作者本轮关心的问题").doesNotContain("本轮只给一处读感");
+        assertThat(ChapterReplyGrounding.usesCombinedReview(preview)).isTrue();
+        assertThat(ChapterReplyGrounding.usesEvidenceReview(preview)).isFalse();
+        assertThat(ChapterReplyGrounding.usesParagraphReview(preview)).isFalse();
+        var deep = input(ReplyMode.EXPLORE, ReplyDepth.DEEP, scope, ChapterDiscussionPromptV12.POLICY_VERSION);
+        assertThat(compiler.compile(deep, text)).contains("深入推演当前问题");
+    }
+
+    @Test
     void neutralizesTheImpliedGapOnlyInTheAuthorsFinalJudgmentQuestion() {
         String action = "他问：“有哪一处还没立住？”她接过伞。";
         String question = "你说说相处变了什么，有哪一处还没立住。";
@@ -122,6 +159,8 @@ class ConversationReplyPromptCompilerTest {
                 .extracting(LlmMessage::content)
                 .containsExactly(action + "你说说相处变了什么，这些变化是否已经立住。只谈判断。");
         assertThat(current.content()).isEqualTo(latest);
+        assertThat(ChapterDiscussionPromptV12.generationMessages(List.of(current)))
+                .containsExactly(new LlmMessage(LlmRole.USER, latest));
         assertThat(ChapterDiscussionPromptV9.modelAuthorInput(action + question)).isEqualTo(action + question);
         assertThat(ChapterDiscussionPromptV9.modelAuthorInput(action + "只谈判断。")).isEqualTo(action + "只谈判断。");
     }
@@ -138,6 +177,27 @@ class ConversationReplyPromptCompilerTest {
                 new LlmMessage(LlmRole.SYSTEM, rules.content()),
                 new LlmMessage(LlmRole.ASSISTANT, summary.content()),
                 new LlmMessage(LlmRole.USER, author.content()));
+        assertThat(ChapterDiscussionPromptV12.generationMessages(List.of(rules, summary, author))).containsExactly(
+                new LlmMessage(LlmRole.ASSISTANT, summary.content()),
+                new LlmMessage(LlmRole.SYSTEM, rules.content()),
+                new LlmMessage(LlmRole.USER, author.content()));
+    }
+
+    @Test
+    void putsReaderTaskNextToCurrentInputWithoutSplittingPriorTurns() {
+        var rule = new StoryContextItem(StoryContextSourceType.TASK_RULE, "task", null, null,
+                "SYSTEM", "只读本轮", true, 0, 0, 10, 10, null, StoryContextAuthorityStatus.CONFIRMED);
+        var question = new StoryContextItem(StoryContextSourceType.CONVERSATION_TURN, "q", null, null,
+                "USER", "读起来有区别吗？", false, 0, 1, 10, 10, null, StoryContextAuthorityStatus.EVIDENCE);
+        var answer = new StoryContextItem(StoryContextSourceType.CONVERSATION_TURN, "a", null, null,
+                "ASSISTANT", "有区别。", false, 0, 2, 10, 10, null, StoryContextAuthorityStatus.CANDIDATE);
+        var latest = new StoryContextItem(StoryContextSourceType.USER_INPUT, "latest", null, null,
+                "USER", "我想让她听得真有兴致。", true, 0, 3, 10, 10, null, StoryContextAuthorityStatus.EVIDENCE);
+        var items = List.of(rule, question, answer, latest);
+        assertThat(ChapterDiscussionPromptV12.generationMessages(items)).containsExactly(
+                new LlmMessage(LlmRole.USER, question.content()), new LlmMessage(LlmRole.ASSISTANT, answer.content()),
+                new LlmMessage(LlmRole.SYSTEM, rule.content()), new LlmMessage(LlmRole.USER, latest.content()));
+        assertThat(ChapterDiscussionPromptV9.generationMessages(items).get(0).content()).isEqualTo(rule.content());
     }
 
     @Test

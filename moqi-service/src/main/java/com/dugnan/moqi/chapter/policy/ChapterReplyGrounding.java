@@ -100,13 +100,20 @@ public final class ChapterReplyGrounding {
     }
 
     public static boolean usesCombinedReview(ConversationReplyTaskInputV1 input) {
-        return ChapterDiscussionPromptV8.applies(input) || ChapterDiscussionPromptV9.applies(input);
+        return ChapterDiscussionPromptV8.applies(input) || ChapterDiscussionPromptV9.applies(input)
+                || ChapterDiscussionPromptV12.applies(input);
     }
 
     public static boolean usesEvidenceReview(ConversationReplyTaskInputV1 input) {
-        return (EVIDENCE_POLICY_VERSION.equals(input.policyVersion())
-                || ParagraphEvidenceReview.POLICY_VERSION.equals(input.policyVersion()))
-                && ChapterDiscussionPromptV9.applies(input);
+        return usesParagraphReview(input)
+                || EVIDENCE_POLICY_VERSION.equals(input.policyVersion()) && ChapterDiscussionPromptV9.applies(input);
+    }
+
+    public static boolean usesParagraphReview(ConversationReplyTaskInputV1 input) {
+        return (ParagraphEvidenceReview.POLICY_VERSION.equals(input.policyVersion())
+                || ChapterDiscussionPromptV12.EVIDENCE_POLICY_VERSION.equals(input.policyVersion()))
+                && ChapterDiscussionPromptV8.isSingleDirectionDiscussion(
+                        input.replyMode(), input.replyScope(), input.proseObjectId());
     }
 
     public static List<LlmMessage> sources(StoryContextSnapshot snapshot, String currentInput) {

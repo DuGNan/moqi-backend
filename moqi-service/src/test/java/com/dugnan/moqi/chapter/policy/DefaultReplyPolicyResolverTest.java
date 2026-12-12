@@ -44,10 +44,23 @@ class DefaultReplyPolicyResolverTest {
         org.springframework.test.util.ReflectionTestUtils.setField(resolver, "discussionEvidencePreview", true);
         assertThat(resolver.resolve(input, null, Map.of()).policyVersion()).isEqualTo("chapter-reply-policy-v5");
         org.springframework.test.util.ReflectionTestUtils.setField(resolver, "discussionIntentPreview", true);
-        assertThat(resolver.resolve(input, null, Map.of()).policyVersion()).isEqualTo("chapter-reply-policy-v11");
+        assertThat(resolver.resolve(input, null, Map.of()).policyVersion())
+                .isEqualTo("chapter-reply-policy-v12-evidence");
         assertThat(resolver.resolve("给我三个方案", null, Map.of()).policyVersion()).isEqualTo("chapter-reply-policy-v5");
         org.springframework.test.util.ReflectionTestUtils.setField(resolver, "discussionEvidencePreview", false);
-        assertThat(resolver.resolve(input, null, Map.of()).policyVersion()).isEqualTo("chapter-reply-policy-v9");
+        assertThat(resolver.resolve(input, null, Map.of()).policyVersion()).isEqualTo("chapter-reply-policy-v12");
+    }
+
+    @Test
+    void readingContrastStaysInDiscussionWithoutChangingCandidateComparison() {
+        String text = "读到这里，你对他们的感觉和进门时有区别吗？";
+        assertThat(resolver.resolve(text, null, Map.of()).mode()).isEqualTo(ReplyMode.COMPARE);
+        org.springframework.test.util.ReflectionTestUtils.setField(resolver, "discussionIntentPreview", true);
+        assertThat(resolver.resolve(text, null, Map.of()).mode()).isEqualTo(ReplyMode.EXPLORE);
+        assertThat(resolver.resolve("比较两个开篇，读者的感觉有什么差别？", null, Map.of()).mode())
+                .isEqualTo(ReplyMode.COMPARE);
+        assertThat(resolver.resolve("读起来有什么区别？", null, Map.of(),
+                new ReplyConversationSignals(ReplyMode.COMPARE, true, true)).mode()).isEqualTo(ReplyMode.COMPARE);
     }
 
     @Test
