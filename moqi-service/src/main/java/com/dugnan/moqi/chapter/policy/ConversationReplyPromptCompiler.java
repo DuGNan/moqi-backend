@@ -79,6 +79,9 @@ public final class ConversationReplyPromptCompiler {
         if (ChapterDiscussionPromptV9.applies(input)) {
             return ChapterDiscussionPromptV9.compile(input, authorMessage);
         }
+        if (ChapterDiscussionPromptV12.applies(input)) {
+            return ChapterDiscussionPromptV12.compile(input, authorMessage);
+        }
         boolean chapterDiscussionVersion = "chapter-reply-policy-v7".equals(input.policyVersion())
                 || "chapter-reply-policy-v6".equals(input.policyVersion());
         boolean singleDiscussion = "current_discussion".equals(input.replyScope().targetType())

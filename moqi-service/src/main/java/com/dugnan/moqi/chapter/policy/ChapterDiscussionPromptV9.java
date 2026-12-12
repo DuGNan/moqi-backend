@@ -1,6 +1,7 @@
 package com.dugnan.moqi.chapter.policy;
 
 import java.util.List;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 import com.dugnan.moqi.context.StoryContextAuthorityStatus;
@@ -41,13 +42,17 @@ public final class ChapterDiscussionPromptV9 {
     }
 
     public static List<LlmMessage> generationMessages(List<StoryContextItem> items) {
+        return generationMessages(items, ChapterDiscussionPromptV9::modelAuthorInput);
+    }
+
+    static List<LlmMessage> generationMessages(List<StoryContextItem> items, UnaryOperator<String> currentInput) {
         return items.stream().map(item -> {
             LlmRole role = LlmRole.valueOf(item.messageRole());
             if (role == LlmRole.SYSTEM && item.authorityStatus() == StoryContextAuthorityStatus.CANDIDATE) {
                 role = LlmRole.ASSISTANT;
             }
             String content = item.sourceType() == StoryContextSourceType.USER_INPUT && role == LlmRole.USER
-                    ? modelAuthorInput(item.content()) : item.content();
+                    ? currentInput.apply(item.content()) : item.content();
             return new LlmMessage(role, content);
         }).toList();
     }

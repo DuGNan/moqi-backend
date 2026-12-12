@@ -1116,6 +1116,21 @@ class ConversationReplyTaskRunnerTest {
     }
 
     @Test
+    void readerJudgmentKeepsTheWholeQuestionAndOneParagraphReviewAtTheProvider() {
+        String author = "你说的我没看懂。他们的关系有哪一处还没立住。只谈判断。";
+        runReviewedReply("{\"修改\":[]}", "chapter-reply-policy-v12-evidence",
+                "我刚才没说清。", "{\"修改\":[]}", author);
+        ArgumentCaptor<LlmRequest> requests = ArgumentCaptor.forClass(LlmRequest.class);
+        verify(provider, org.mockito.Mockito.times(2)).stream(requests.capture(), any());
+        List<LlmMessage> messages = requests.getAllValues().get(0).messages();
+        assertThat(messages).hasSize(2);
+        assertThat(messages.get(0).role()).isEqualTo(LlmRole.SYSTEM);
+        assertThat(messages.get(0).content()).contains("先把那句话讲明白", "可以没有缺口");
+        assertThat(messages.get(1)).isEqualTo(new LlmMessage(LlmRole.USER, author));
+        assertThat(requests.getAllValues().get(1).messages().get(0).content()).contains("逐问保留已知答案");
+    }
+
+    @Test
     void frozenV7KeepsNonThinkingMainAndTwoReviewStages() {
         runReviewedReply("{\"修改\":[]}");
         ArgumentCaptor<LlmRequest> requests = ArgumentCaptor.forClass(LlmRequest.class);
@@ -1164,7 +1179,8 @@ class ConversationReplyTaskRunnerTest {
         ArgumentCaptor<LlmRequest> requests = ArgumentCaptor.forClass(LlmRequest.class);
         verify(provider, org.mockito.Mockito.times(calls.get())).stream(requests.capture(), any());
         assertThat(requests.getAllValues().get(1).options().responseFormat()).isEqualTo(LlmResponseFormat.JSON_OBJECT);
-        boolean evidence = List.of("chapter-reply-policy-v10", "chapter-reply-policy-v11").contains(policyVersion);
+        boolean evidence = List.of("chapter-reply-policy-v10", "chapter-reply-policy-v11",
+                "chapter-reply-policy-v12-evidence").contains(policyVersion);
         int sourceIndex = evidence ? 1 : 2;
         assertThat(requests.getAllValues().get(1).messages().get(sourceIndex).role()).isEqualTo(LlmRole.USER);
     }

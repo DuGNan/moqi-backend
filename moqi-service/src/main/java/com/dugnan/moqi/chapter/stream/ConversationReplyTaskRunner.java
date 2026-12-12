@@ -34,6 +34,7 @@ import com.dugnan.moqi.chapter.policy.ConversationReplyPromptCompiler;
 import com.dugnan.moqi.chapter.policy.ChapterReplyGrounding;
 import com.dugnan.moqi.chapter.policy.ParagraphEvidenceReview;
 import com.dugnan.moqi.chapter.policy.ChapterDiscussionPromptV9;
+import com.dugnan.moqi.chapter.policy.ChapterDiscussionPromptV12;
 import com.dugnan.moqi.context.ConservativeTokenEstimator;
 import com.dugnan.moqi.chapter.policy.ConversationReplyTaskInputV1;
 import com.dugnan.moqi.chapter.policy.DefaultReplyPolicyResolver;
@@ -416,8 +417,7 @@ public class ConversationReplyTaskRunner {
                 : Math.min(outputLimit, ChapterReplyGrounding.OUTPUT_TOKENS);
         boolean combined = ChapterReplyGrounding.usesCombinedReview(taskInput);
         boolean evidenceReview = ChapterReplyGrounding.usesEvidenceReview(taskInput);
-        ParagraphEvidenceReview paragraphs = evidenceReview
-                && ParagraphEvidenceReview.POLICY_VERSION.equals(taskInput.policyVersion())
+        ParagraphEvidenceReview paragraphs = ChapterReplyGrounding.usesParagraphReview(taskInput)
                 ? new ParagraphEvidenceReview(draft, sources, objectMapper()) : null;
         LlmRequest request = paragraphs == null
                 ? ChapterReplyGrounding.request(sources, draft, budget, factsOnly, combined, evidenceReview)
@@ -566,7 +566,7 @@ public class ConversationReplyTaskRunner {
         // 推理耗尽输出额度时可能没有任何正文，适配器会同时报告响应无效和长度截断。
         boolean emptyReview = review.status() == LlmStreamStatus.FAILED
                 && review.error() == LlmProviderError.INVALID_RESPONSE
-                && ParagraphEvidenceReview.POLICY_VERSION.equals(taskInput.policyVersion());
+                && ChapterReplyGrounding.usesParagraphReview(taskInput);
         if (review.status() == LlmStreamStatus.COMPLETED || emptyReview) {
             ensureCompleteReviewText(review);
         }
@@ -839,8 +839,14 @@ public class ConversationReplyTaskRunner {
     }
 
     private LlmRequest request(StoryContextSnapshot snapshot, ConversationReplyTaskInputV1 taskInput) {
-        List<LlmMessage> messages = ChapterDiscussionPromptV9.applies(taskInput)
-                ? ChapterDiscussionPromptV9.generationMessages(snapshot.items()) : snapshot.toMessages();
+        List<LlmMessage> messages;
+        if (ChapterDiscussionPromptV12.applies(taskInput)) {
+            messages = ChapterDiscussionPromptV12.generationMessages(snapshot.items());
+        } else if (ChapterDiscussionPromptV9.applies(taskInput)) {
+            messages = ChapterDiscussionPromptV9.generationMessages(snapshot.items());
+        } else {
+            messages = snapshot.toMessages();
+        }
         return new LlmRequest(
                 messages,
                 new LlmOptions(snapshot.outputReserveTokens(), null, List.of(), responseFormat(taskInput.replyMode())));
@@ -949,7 +955,7 @@ public class ConversationReplyTaskRunner {
     }
 
     private String groundingVersion(ConversationReplyTaskInputV1 input) {
-        if (ParagraphEvidenceReview.POLICY_VERSION.equals(input.policyVersion())) {
+        if (ChapterReplyGrounding.usesParagraphReview(input)) {
             return ParagraphEvidenceReview.TEMPLATE_VERSION;
         }
         if (ChapterReplyGrounding.usesEvidenceReview(input)) {

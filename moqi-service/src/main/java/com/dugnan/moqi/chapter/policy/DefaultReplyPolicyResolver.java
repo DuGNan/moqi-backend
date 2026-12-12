@@ -37,7 +37,8 @@ public class DefaultReplyPolicyResolver implements ReplyPolicyResolver {
         return POLICY_VERSION.equals(version) || "chapter-reply-policy-v7".equals(version)
                 || "chapter-reply-policy-v6".equals(version)
                 || ChapterDiscussionPromptV8.POLICY_VERSION.equals(version)
-                || ChapterDiscussionPromptV9.supports(version);
+                || ChapterDiscussionPromptV9.supports(version)
+                || ChapterDiscussionPromptV12.supports(version);
     }
 
     private static final String SCOPE_CONVERSATION = "conversation";
@@ -74,6 +75,10 @@ public class DefaultReplyPolicyResolver implements ReplyPolicyResolver {
                     "没有思路", "没想法");
     private static final List<String> COMPARE_TERMS =
             List.of("比较", "对比", "差别", "区别", "优劣", "哪个好");
+    private static final List<String> READING_TERMS =
+            List.of("读者", "读到", "读完", "读起来", "读感", "读出", "看完", "你的感觉");
+    private static final List<String> ALTERNATIVE_TERMS =
+            List.of("候选", "选项", "方案", "版本", "方向", "两种", "两个开篇", "写法", "优劣", "哪个好", "二选一");
     private static final List<String> AMBIGUOUS_TERMS =
             List.of("架空", "调整一下", "改一下", "换一个", "优化一下");
     private static final List<String> LOCAL_TERMS =
@@ -165,8 +170,8 @@ public class DefaultReplyPolicyResolver implements ReplyPolicyResolver {
         if (!discussionIntentPreview || !ChapterDiscussionPromptV8.isSingleDirectionDiscussion(mode, scope, null)) {
             return POLICY_VERSION;
         }
-        return discussionEvidencePreview ? ParagraphEvidenceReview.POLICY_VERSION
-                : ChapterDiscussionPromptV9.POLICY_VERSION;
+        return discussionEvidencePreview ? ChapterDiscussionPromptV12.EVIDENCE_POLICY_VERSION
+                : ChapterDiscussionPromptV12.POLICY_VERSION;
     }
 
     private ReplyMode resolveMode(
@@ -175,6 +180,12 @@ public class DefaultReplyPolicyResolver implements ReplyPolicyResolver {
             boolean candidatesRequested,
             ReplyConversationSignals signals) {
         ReplyMode explicitMode = lastExplicitMode(content, candidatesRequested);
+        if (discussionIntentPreview && explicitMode == ReplyMode.COMPARE && !candidatesRequested
+                && !signals.previousAssistantOfferedOptions() && signals.previousMode() != ReplyMode.COMPARE
+                && containsAny(content, READING_TERMS) && !containsAny(content, ALTERNATIVE_TERMS)) {
+            // 同一段情节前后的阅读感受不需要生成供作者选择的方案卡。
+            return ReplyMode.EXPLORE;
+        }
         if (explicitMode != null) {
             return explicitMode;
         }
