@@ -170,7 +170,7 @@ public class DefaultReplyPolicyResolver implements ReplyPolicyResolver {
         if (!discussionIntentPreview || !ChapterDiscussionPromptV8.isSingleDirectionDiscussion(mode, scope, null)) {
             return POLICY_VERSION;
         }
-        return discussionEvidencePreview ? ChapterDiscussionPromptV12.EVIDENCE_POLICY_VERSION
+        return discussionEvidencePreview ? ParagraphEvidenceReview.SENTENCE_POLICY_VERSION
                 : ChapterDiscussionPromptV12.POLICY_VERSION;
     }
 

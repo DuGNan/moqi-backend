@@ -1,10 +1,12 @@
 package com.dugnan.moqi.chapter.policy;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -13,18 +15,47 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.dugnan.moqi.chapter.interaction.DiscussionInteractionCodec.StructuredOutputException;
 import com.dugnan.moqi.llm.LlmMessage;
 import com.dugnan.moqi.llm.LlmRequest;
+import com.dugnan.moqi.llm.LlmRole;
 
 /**
  * @author dgn
  * @date 2026-12-12
- * @description 在一次章节讨论检查中按原始段落保留有效修订，限制重试范围并合并结果。
+ * @description 按冻结的段落或句子编号保留有效修订，限制重试范围并合并结果。
  */
 public final class ParagraphEvidenceReview {
     public static final String POLICY_VERSION = "chapter-reply-policy-v11";
     public static final String TEMPLATE_VERSION = "chapter-reply-grounding-v5";
+    public static final String SENTENCE_POLICY_VERSION = "chapter-reply-policy-v13";
+    public static final String SENTENCE_TEMPLATE_VERSION = "chapter-reply-grounding-v6";
     private static final String CATEGORY = "类别";
     private static final String ACTION_SCOPE = "行动归属或范围";
     private static final String ACTION_ENDS = "。！？；.!?;";
+    private static final Pattern ONLY_PUNCTUATION = Pattern.compile("[\\p{P}\\p{Z}\\p{Cf}\\s]+");
+    private static final String CLAUSE = "[^，,。！？!?；;\\r\\n]*+";
+    private static final String VIEW_INTRO = "(?:我(?:个人)?(?:觉得|认为)|在我看来|我的(?:看法|理解)是)";
+    private static final String EXPLANATION = "(?:也?就是|(?:也?就)?(?:等于|意味着)|相当于)";
+    /** 第一组是明确的个人看法。跨逗号的引文可以连同紧接的解释一起判断。 */
+    private static final Pattern AUTHOR_VIEW = Pattern.compile(
+            "(?:^|(?<=[，,。！？!?；;\\r\\n]))\\h*(" + VIEW_INTRO + "[，,]?" + CLAUSE + ")"
+                    + "(?:[，,]\\h*" + EXPLANATION + CLAUSE + ")?[，,。！？!?；;]?");
+    private static final String SENTENCE_TASK = """
+            请逐句勘误。每处先引用能证明错误的原话，再说明冲突，最后给最小替换。换入后要通顺，保留其他动作和读感。只返回 JSON。
+            这是对构思的即时读感。“我信”“我读到了”并不宣称已经写成正文。作者的看法不能当作推翻读者不同判断的反证。
+            判断修饰的是事实还是感受。“关键不在迟到”没有否认迟到。“第一次让人觉得陌生”说的是读感，不能拿前面别的情节反驳。
+            资料没写、措辞不同或你有另一种读法，一概不改。只改说错的事，勿删掉周围的感受。没找到具体冲突就返回 {"修改":[]}。
+            """;
+    private static final String SENTENCE_RULE = """
+            核对与小说作者讨论时说到的事实。只有编号资料可作证。选段不全，未提及不等于相反。助手建议与未确认摘要只帮助理解指代。引用旧话不等于采纳，以作者最新纠正为准。
+            允许修改三类问题。
+            判断“明确冲突”时，对照问题核对直接回答和理由。分清否定、承诺与兑现、过去和现在。过去数量不能证明现在，逐问保留已知答案，未知的明确说未知。引号里“不擅长”改成“不常做”也改变了意思。
+            判断“行动归属或范围”时，把“自己”换成主语，核对谁经历了旧事，谁想拿什么，实际把什么从哪里给了谁。先索取和后来主动给出可以并存。连“没想起她摔表的事”也断言她摔过表。给“没有一次”“从来”“头一回”查反例。
+            处理“作者明确边界”时，检查有没有重问或违背已经定下来的事。必须引作者原话。只有这类允许删除，删问句须含标点，不另提问题。
+            一次动作不能推出“他是个一遇到这种事就会这样做的人”。如果把别人的经历当作他的动机，要一起改正经历和因果，保留读者看出的照应。
+            读者感受到的气氛、言外之意和比喻，都不能用动作复述替掉。即便作者觉得勇敢，读者也可以读出逞强。
+            每个出错的候选句报一项。“错处”是句内唯一、连续的原话。能换词就只换词。改句首主语须覆盖到句末，照抄其余内容，保留后续主语和标点。
+            {"修改":[{"句":1,"类别":"明确冲突","依据":[{"资料":1,"段落":1,"原文":"最短充分的连续原话"}],\
+            "说明":"两种说法哪里矛盾","错处":"误写的词句","替换":"可直接换入的词句"}]}
+            """;
     private static final String RULE = """
             核对小说讨论候选中的事实，保留说得通的文学解读。只有作者原话和选入的正文可以作证，助手历史和未确认候选只帮助理解指代。资料只覆盖选段，没有提及不等于有错。
             先读最早的作者资料，确定人物各自的身份和处境。逐段查候选暗含的前提，尤其“从……到……”中的起点。把“自己”换成本段主语，核对到底是谁经历了这件事，别让后面的正确动作掩盖开头的错配。
@@ -43,28 +74,50 @@ public final class ParagraphEvidenceReview {
     private final String draft;
     private final List<LlmMessage> sources;
     private final ObjectMapper mapper;
-    private final List<String> paragraphs;
-    private final Map<Integer, JsonNode> accepted = new LinkedHashMap<>();
+    private final ReplyReviewTargets targets;
+    private final Map<Integer, ChapterReplyGrounding.Edit> accepted = new LinkedHashMap<>();
     private final Set<Integer> pending = new LinkedHashSet<>();
+    private final Set<Integer> retainedForOpinionOnly = new LinkedHashSet<>();
 
     public ParagraphEvidenceReview(String draft, List<LlmMessage> sources, ObjectMapper mapper) {
+        this(draft, sources, mapper, false);
+    }
+
+    public static ParagraphEvidenceReview bySentence(String draft, List<LlmMessage> sources, ObjectMapper mapper) {
+        return new ParagraphEvidenceReview(draft, sources, mapper, true);
+    }
+
+    private ParagraphEvidenceReview(String draft, List<LlmMessage> sources, ObjectMapper mapper, boolean bySentence) {
         this.draft = draft;
         this.sources = List.copyOf(sources);
         this.mapper = mapper;
-        this.paragraphs = ChapterReplyGrounding.paragraphs(draft);
+        this.targets = ReplyReviewTargets.from(draft, bySentence);
     }
 
     public LlmRequest request(int outputTokens) {
-        return ChapterReplyGrounding.buildRequest(sources, draft, outputTokens, false, true, RULE);
+        return ChapterReplyGrounding.buildRequest(sources, targets.numberedText(), outputTokens, false, true,
+                targets.bySentence() ? SENTENCE_RULE : RULE,
+                targets.bySentence() ? SENTENCE_TASK : ChapterReplyGrounding.REVIEW_TASK);
     }
 
     public List<Integer> acceptedParagraphs() {
-        return List.copyOf(accepted.keySet());
+        return accepted.keySet().stream().map(id -> targets.entries().get(id - 1).paragraph()).distinct().toList();
+    }
+
+    public List<Integer> acceptedSentences() {
+        return targets.bySentence() ? List.copyOf(accepted.keySet()) : List.of();
+    }
+
+    public List<Integer> opinionOnlySentences() {
+        return List.copyOf(retainedForOpinionOnly);
     }
 
     public String retryInstructions() {
-        String scope = pending.isEmpty() ? "重新核对原候选" : "只复核候选段落 " + pending.stream()
+        String scope = pending.isEmpty() ? "重新核对原候选" : "只复核候选" + targets.field() + " " + pending.stream()
                 .map(String::valueOf).collect(Collectors.joining("、"));
+        if (targets.bySentence()) {
+            return "。" + scope + "。按原句编号，逐字摘取错处和依据。只换错词，保留其他内容及标点。无误返回空修改数组。";
+        }
         return "。" + scope + "。沿用原编号，勿重复已通过的修改。逐字引用候选局部原句与资料原文。"
                 + "若无反证则保留原句，返回空修改数组。";
     }
@@ -78,29 +131,42 @@ public final class ParagraphEvidenceReview {
         boolean unlocated = false;
         StructuredOutputException firstError = null;
         for (JsonNode change : changes) {
-            JsonNode number = change.path("段落");
+            JsonNode number = change.path(targets.field());
             int id = number.asInt();
-            if (!number.isIntegralNumber() || !number.canConvertToInt() || id < 1 || id > paragraphs.size()) {
+            if (!number.isIntegralNumber() || !number.canConvertToInt() || id < 1 || id > targets.entries().size()) {
                 unlocated = true;
-                firstError = new StructuredOutputException("候选段落编号无效");
+                firstError = new StructuredOutputException("候选" + targets.field() + "编号无效");
                 continue;
             }
             boolean outsideRetryScope = !allowed.isEmpty() && !allowed.contains(id);
             if (locked.contains(id) || outsideRetryScope) {
                 continue;
             }
+            retainedForOpinionOnly.remove(id);
             try {
                 if (!seen.add(id)) {
-                    throw new StructuredOutputException("候选段落重复修改");
+                    throw new StructuredOutputException("候选" + targets.field() + "重复修改");
                 }
-                JsonNode replacement = change.path("替换");
+                JsonNode replacement = change.path(ChapterReplyGrounding.REPLACEMENT);
                 if (replacement.isTextual() && replacement.asText().isBlank()
-                        && !"作者明确边界".equals(change.path(CATEGORY).asText())) {
+                        && !ChapterReplyGrounding.AUTHOR_BOUNDARY.equals(change.path(CATEGORY).asText())) {
                     throw new StructuredOutputException("事实修订需要非空替换，不得删去未知信息");
                 }
-                ChapterReplyGrounding.applyChanges(draft, mapper.createArrayNode().add(change), sources, true, true);
-                validateActionSpan(paragraphs.get(id - 1), change);
-                accepted.put(id, change);
+                var edit = ChapterReplyGrounding.checkedEdit(draft, change, sources, targets, true);
+                if (targets.bySentence() && edit.replacement().equals(change.path(targets.originalField()).asText())) {
+                    // 模型有时会列出它决定保留的原话。保留原始响应，不把原样照抄记成已修订。
+                    continue;
+                }
+                if (targets.bySentence() && citesOnlyAuthorViews(change)) {
+                    retainedForOpinionOnly.add(id);
+                    continue;
+                }
+                if (!targets.bySentence() && edit.replacement().isBlank()) {
+                    // 冻结的段落协议逐条拒绝会删空整个候选的修订。
+                    ChapterReplyGrounding.applyEdits(draft, new ArrayList<>(List.of(edit)), false);
+                }
+                validateSpan(targets.entries().get(id - 1).text(), change);
+                accepted.put(id, edit);
             } catch (StructuredOutputException invalid) {
                 accepted.remove(id);
                 pending.add(id);
@@ -115,15 +181,62 @@ public final class ParagraphEvidenceReview {
             }
             throw firstError;
         }
-        return ChapterReplyGrounding.applyChanges(draft, mapper.createArrayNode().addAll(accepted.values()),
-                sources, true, true);
+        try {
+            return ChapterReplyGrounding.applyEdits(draft, new ArrayList<>(accepted.values()), targets.bySentence());
+        } catch (StructuredOutputException invalid) {
+            // 合并结果整体无效时不能锁定这些修订，否则下一次核对也无法恢复被删空的答复。
+            if (targets.bySentence()) {
+                accepted.clear();
+            }
+            throw invalid;
+        }
     }
 
-    private void validateActionSpan(String paragraph, JsonNode change) {
+    /** 仅在 checkedEdit 已校验全部来源、段落及引文之后检查观点边界。 */
+    private boolean citesOnlyAuthorViews(JsonNode change) {
+        if (ChapterReplyGrounding.AUTHOR_BOUNDARY.equals(change.path(CATEGORY).asText())) {
+            return false;
+        }
+        for (JsonNode citation : change.path(ChapterReplyGrounding.EVIDENCE)) {
+            LlmMessage source = sources.get(citation.path(ChapterReplyGrounding.SOURCE).asInt() - 1);
+            if (source.role() != LlmRole.USER) {
+                return false;
+            }
+            var paragraphs = ChapterReplyGrounding.paragraphs(source.content());
+            String paragraph = paragraphs.get(citation.path(ChapterReplyGrounding.PARAGRAPH).asInt() - 1);
+            String quote = citation.path(ChapterReplyGrounding.QUOTE).asText();
+            if (!isOpinionQuote(paragraph, quote)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean isOpinionQuote(String paragraph, String quote) {
+        int start = paragraph.indexOf(quote);
+        if (start != paragraph.lastIndexOf(quote)) {
+            return false;
+        }
+        var view = AUTHOR_VIEW.matcher(paragraph);
+        while (view.find()) {
+            // 仅引解释里的独立事实时，不因前面的观点而排除它。
+            boolean startsInOpinion = view.start() <= start && start < view.end(1);
+            if (startsInOpinion && start + quote.length() <= view.end()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void validateSpan(String paragraph, JsonNode change) {
+        String original = change.path(targets.originalField()).asText();
+        String replacement = change.path(ChapterReplyGrounding.REPLACEMENT).asText();
+        if (targets.bySentence()) {
+            validateSentenceEdit(paragraph, original, replacement);
+        }
         if (!ACTION_SCOPE.equals(change.path(CATEGORY).asText())) {
             return;
         }
-        String original = change.path("原句").asText();
         int start = paragraph.indexOf(original);
         String before = paragraph.substring(0, start).stripTrailing();
         String after = paragraph.substring(start + original.length()).stripLeading();
@@ -132,5 +245,24 @@ public final class ParagraphEvidenceReview {
                 && ACTION_ENDS.indexOf(original.charAt(original.length() - 1)) < 0) {
             throw new StructuredOutputException("修改行动归属从句首开始时须引用到句末或分号，保留后续动作原本的主语");
         }
+    }
+
+    private void validateSentenceEdit(String sentence, String original, String replacement) {
+        if (replacement.isEmpty()) {
+            String remaining = sentence.replace(original, "").strip();
+            if (!remaining.isEmpty() && remaining.chars().allMatch(c -> ACTION_ENDS.indexOf(c) >= 0)) {
+                throw new StructuredOutputException("删除完整候选句须包含句末标点");
+            }
+        } else if (ONLY_PUNCTUATION.matcher(replacement).matches()) {
+            throw new StructuredOutputException("替换不能只留标点或空白，请保留原有判断。删除须引用作者明确边界并用空串");
+        } else if (!ReplyReviewTargets.isSingleSentence(replacement)
+                || ending(original) != ending(replacement)) {
+            throw new StructuredOutputException("错处和替换的句末标点须一致，不可把整句换成残缺片段或另起一句");
+        }
+    }
+
+    private int ending(String text) {
+        String stripped = text.stripTrailing();
+        return ACTION_ENDS.indexOf(stripped.charAt(stripped.length() - 1));
     }
 }
