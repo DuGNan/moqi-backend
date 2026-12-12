@@ -746,6 +746,24 @@ class UserConfigServiceImplTest {
     }
 
     @Test
+    void embeddingRequiresIndependentTestedRouteAndUsableCredentials() {
+        assertThat(service.findAvailableEmbeddingConfig()).isEmpty();
+        UserConfigEntity route = deepSeekConfig(3);
+        when(configMapper.selectList(any())).thenReturn(List.of(route));
+        String template = route.getConfigValue().replace("{", "{\"useDefault\":false,");
+        route.setConfigValue(template);
+        assertThat(service.findAvailableEmbeddingConfig()).isEmpty();
+        configureStoredCredential();
+        route.setConfigValue(template.replace("not_tested", "success").replace("false", "true"));
+        assertThat(service.findAvailableEmbeddingConfig()).isEmpty();
+        route.setConfigValue(template.replace("not_tested", "success"));
+        assertThat(service.findAvailableEmbeddingConfig()).isPresent();
+        route.setConfigValue(route.getConfigValue().replace("\"useDefault\":false,", ""));
+        assertThat(service.findAvailableEmbeddingConfig()).get()
+                .satisfies(config -> assertThat(config.runtimeConfig().embedding()).isTrue());
+    }
+
+    @Test
     void resolvesRoleAndFallsBackOnlyWhenUnconfigured() {
         configureStoredCredential();
         UserConfigEntity active = deepSeekConfig(7);

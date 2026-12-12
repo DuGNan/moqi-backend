@@ -328,6 +328,56 @@ class DeepSeekLlmProviderTest {
     }
 
     @Test
+    void embeddingDeadlineCoversDelayedResponseBody() throws Exception {
+        start("/embeddings", exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, 0);
+            try {
+                exchange.getResponseBody().write(' ');
+                exchange.getResponseBody().flush();
+                Thread.sleep(300);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            } finally {
+                exchange.close();
+            }
+        });
+        var config = new LlmProviderRuntimeConfig("deepseek", baseUrl() + "/", TEST_API_KEY, "vector", false, true, null);
+        var request = new LlmEmbeddingRequest(List.of("测试"), null, Duration.ofMillis(100));
+        assertThatThrownBy(() -> new DeepSeekLlmProvider(config).embed(request))
+                .isInstanceOfSatisfying(LlmProviderException.class,
+                        error -> assertThat(error.getError()).isEqualTo(LlmProviderError.TIMEOUT));
+    }
+
+    @Test
+    void alignsBatchedVectorsAndRejectsMalformedCoordinates() throws Exception {
+        AtomicReference<JsonNode> request = new AtomicReference<>();
+        AtomicReference<String> body = new AtomicReference<>("""
+                {"data":[{"index":1,"embedding":[0,1]},{"index":0,"embedding":[1,0]}],
+                 "usage":{"prompt_tokens":7,"total_tokens":7},"id":"vector-call"}
+                """);
+        start("/embeddings", exchange -> {
+            request.set(OBJECT_MAPPER.readTree(exchange.getRequestBody()));
+            json(exchange, 200, body.get());
+        });
+        var config = new LlmProviderRuntimeConfig("deepseek", baseUrl(), TEST_API_KEY, "vector", false, true, null);
+        var provider = new DeepSeekLlmProvider(config);
+        var batch = new LlmEmbeddingRequest(List.of("春", "秋"), 2);
+        var response = provider.embed(batch);
+        assertThat(request.get().path("input")).hasSize(2);
+        assertThat(request.get().path("dimensions").asInt()).isEqualTo(2);
+        assertThat(response.embeddings().get(0)).containsExactly(1, 0);
+        assertThat(response.metadata().totalTokens()).isEqualTo(7);
+        String valid = body.get();
+        for (String invalid : List.of(valid.replace("[1,0]", "[1]"), valid.replace("[1,0]", "[1e999,0]"),
+                valid.replace("[1,0]", "[NaN,0]"), valid.replace("\"index\":1", "\"index\":0"))) {
+            body.set(invalid);
+            assertThatThrownBy(() -> provider.embed(batch)).isInstanceOfSatisfying(LlmProviderException.class,
+                    error -> assertThat(error.getError()).isEqualTo(LlmProviderError.INVALID_RESPONSE));
+        }
+    }
+
+    @Test
     void validatesEmbeddingEndpointWithVectorProbe() throws Exception {
         start("/embeddings", exchange -> json(exchange, 200, "{\"data\":[{\"embedding\":[0.25,0.75]}]}"));
         var config = new LlmProviderRuntimeConfig("deepseek", baseUrl(), TEST_API_KEY, "embedding-test", false, true, null);

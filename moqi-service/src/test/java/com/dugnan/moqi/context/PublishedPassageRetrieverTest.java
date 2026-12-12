@@ -36,6 +36,61 @@ class PublishedPassageRetrieverTest {
     }
 
     @Test
+    void recallsImplicitFamilyHistoryWithVerifiedSubjectAndNoLexicalOverlap() throws Exception {
+        String query = "他往年怎么过节";
+        String ending = "陈默推门进屋。";
+        when(mapper.visibleReleaseId(1L)).thenReturn(3L);
+        String history = "清明那天陈默独自去城郊给已经过世的父母扫墓";
+        when(mapper.anchors(eq(1L), eq(8), anyString(), anyString(), eq(2), eq(ending)))
+                .thenReturn(List.of(new Anchor(3, "陈默", 2)));
+        var passage = new PublishedPassageRecall.Passage(0, 0, 3, 1, 5, 5, 9, 1, 0, history.length(), history);
+        SemanticPassageIndex semantic = (work, cutoff, enhanced) -> {
+            assertThat(enhanced).isEqualTo("陈默\n" + query);
+            return new SemanticPassageIndex.Result(
+                    new PublishedPassageRecall.SemanticSummary("active", "test:vector", 1, 0, enhanced),
+                    List.of(new SemanticPassageIndex.Candidate(passage, 0.912345678)));
+        };
+        ObjectMapper json = new ObjectMapper();
+        var hybrid = new PublishedPassageRetriever(mapper, json, semantic);
+        var result = hybrid.retrieveForGeneration(1, 9, query, List.of(), ending);
+        org.mockito.Mockito.verify(mapper).searchTop(eq(1L), eq(9), anyString(), anyString(), eq(20));
+        org.mockito.Mockito.verify(mapper).continuity(eq(1L), eq(8), eq(3L), anyString(), anyString(),
+                eq(ending), eq("[]"), eq(20));
+        assertThat(result.query()).isEqualTo(query);
+        assertThat(result.top5()).singleElement().satisfies(hit -> {
+            assertThat(hit.rank()).isOne();
+            assertThat(hit.text()).isEqualTo(history);
+            assertThat(hit.channels().semanticSimilarity().toPlainString()).isEqualTo("0.912346");
+            assertThat(hit.citedText()).isEqualTo("第5章第1版：" + history);
+        });
+        var warm = new PublishedPassageRecall(result.strategy(), result.query(), result.top5(), result.continuity(),
+                new PublishedPassageRecall.SemanticSummary("active", "test:vector", 1, 1, result.semantic().semanticQuery()));
+        var fingerprint = new com.dugnan.moqi.chapter.brief.ChapterGenerationBriefFingerprint(json);
+        assertThat(fingerprint.calculate("v4", null, result)).isEqualTo(fingerprint.calculate("v4", null, warm));
+        assertThat(json.writeValueAsString(result))
+                .isEqualTo(json.writeValueAsString(hybrid.retrieveForGeneration(1, 9, query, List.of(), ending)));
+    }
+
+    @Test
+    void agreementOutranksEitherSingleChannelAndDegradedResultsPreserveLegacy() {
+        when(mapper.visibleReleaseId(1L)).thenReturn(7L);
+        Hit hit = new Hit(7, 1, 5, 3, 23, 1, 0, 2, "渡船", 6);
+        when(mapper.searchTop(eq(1L), eq(5), anyString(), anyString(), eq(20))).thenReturn(List.of(hit));
+        var agreed = new PublishedPassageRecall.Passage(0, 0, 7, 1, 5, 3, 23, 1, 0, 2, "渡船");
+        var first = new PublishedPassageRecall.Passage(0, 0, 7, 1, 3, 2, 20, 1, 0, 2, "潮汐");
+        var active = new SemanticPassageIndex.Result(
+                new PublishedPassageRecall.SemanticSummary("active", "test:vector", 2, 0, "渡船"),
+                List.of(new SemanticPassageIndex.Candidate(first, 1), new SemanticPassageIndex.Candidate(agreed, 0.9)));
+        var hybrid = new PublishedPassageRetriever(mapper, new ObjectMapper(), (w, c, q) -> active);
+        assertThat(hybrid.retrieve(1, 5, "渡船").top5()).extracting(PublishedPassageRecall.Passage::text)
+                .containsExactly("渡船", "潮汐");
+        var degraded = new SemanticPassageIndex.Result(
+                new PublishedPassageRecall.SemanticSummary("degraded", "test:vector", 0, 0, "渡船"), List.of());
+        var failed = new PublishedPassageRetriever(mapper, new ObjectMapper(), (w, c, q) -> degraded);
+        assertThat(failed.retrieve(1, 5, "渡船")).isEqualTo(retriever.retrieve(1, 5, "渡船"));
+    }
+
+    @Test
     void verifiesImplicitSubjectsInEarlierChaptersAndMergesNestedMentions() {
         String ending = "江程槐问。江程槐回答。";
         when(mapper.anchors(eq(1L), eq(3), anyString(), anyString(), eq(2), eq(ending)))

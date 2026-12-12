@@ -1011,7 +1011,7 @@ public class StoryContextEngineImpl implements StoryContextEngine, StoryContextS
         canonical.put("items", selection.items());
         canonical.put("decisions", selection.decisions());
         if (selection.retrieval() != null) {
-            canonical.put("retrieval", selection.retrieval());
+            canonical.put("retrieval", selection.retrieval().fingerprintEvidence());
         }
         try {
             return objectMapper.writeValueAsString(canonical);

@@ -4,6 +4,7 @@ import java.time.LocalDateTime;
 import java.util.Iterator;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -329,6 +330,20 @@ public class UserConfigServiceImpl implements UserConfigService {
             return requireAvailableExecutionConfig();
         }
         return executionConfig(key, route);
+    }
+
+    @Override
+    public Optional<LlmExecutionConfig> findAvailableEmbeddingConfig() {
+        String key = ModelTaskRole.EMBEDDING.configKey();
+        try {
+            UserConfigEntity route = findConfig(key);
+            if (route == null || parse(route.getConfigValue()).path(USE_DEFAULT).asBoolean(false)) {
+                return Optional.empty();
+            }
+            return Optional.of(executionConfig(key, route)).filter(config -> config.runtimeConfig().embedding());
+        } catch (RuntimeException unavailable) {
+            return Optional.empty();
+        }
     }
 
     private LlmExecutionConfig executionConfig(String key, UserConfigEntity entity) {

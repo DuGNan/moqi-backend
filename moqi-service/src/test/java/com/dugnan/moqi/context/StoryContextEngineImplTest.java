@@ -176,8 +176,8 @@ class StoryContextEngineImplTest {
         when(chapterMapper.selectById(2L)).thenReturn(chapter);
         when(outlineMapper.selectList(any())).thenReturn(List.of(outline));
         var hit = new Hit(4, 1, 11, 2, 12, 1, 0, 6, "钥匙在窗台。", 4);
-        when(passageMapper.search(org.mockito.ArgumentMatchers.eq(1L), org.mockito.ArgumentMatchers.eq(8),
-                any(), any())).thenReturn(List.of(hit));
+        when(passageMapper.searchTop(org.mockito.ArgumentMatchers.eq(1L), org.mockito.ArgumentMatchers.eq(8),
+                any(), any(), org.mockito.ArgumentMatchers.eq(20))).thenReturn(List.of(hit));
         var snapshot = engine.build(new StoryContextBuildCommand(StoryContextProfile.SCENE_PLANNING,
                 1L, 2L, null, null, "规划场景", "生成候选", null, 4096, 512));
         assertThat(snapshot.toMessages()).anyMatch(message -> message.content()
@@ -200,8 +200,8 @@ class StoryContextEngineImplTest {
         when(chapterMapper.selectById(2L)).thenReturn(chapter);
         String passage = "守塔人收起了黄铜钥匙。".repeat(20);
         Hit hit = new Hit(7L, 1L, 9L, 3, 22L, 2, 0, passage.length(), passage, 14);
-        when(passageMapper.search(org.mockito.ArgumentMatchers.eq(1L), org.mockito.ArgumentMatchers.eq(15),
-                any(), any())).thenReturn(List.of(hit));
+        when(passageMapper.searchTop(org.mockito.ArgumentMatchers.eq(1L), org.mockito.ArgumentMatchers.eq(15),
+                any(), any(), org.mockito.ArgumentMatchers.eq(20))).thenReturn(List.of(hit));
 
         StoryContextSnapshot small = engine.build(new StoryContextBuildCommand(StoryContextProfile.CHAPTER_DISCUSSION,
                 1L, 2L, null, null, "回答问题", "谁拿着钥匙？", null, 96, 48));

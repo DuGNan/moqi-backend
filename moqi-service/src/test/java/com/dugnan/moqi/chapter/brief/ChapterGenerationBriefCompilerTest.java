@@ -44,7 +44,7 @@ class ChapterGenerationBriefCompilerTest {
         var source = source("守塔人取钥匙");
         Hit original = new Hit(10, source.workId(), 30, 1, 40, 1, 0, 6, "钥匙在窗台。", 4);
         Hit replacement = new Hit(11, source.workId(), 30, 1, 41, 2, 0, 6, "钥匙在柜里。", 4);
-        when(passageMapper.search(eq(source.workId()), eq(source.chapterNo()), anyString(), anyString()))
+        when(passageMapper.searchTop(eq(source.workId()), eq(source.chapterNo()), anyString(), anyString(), eq(20)))
                 .thenReturn(List.of(original), List.of(replacement));
         var first = compiler.compile(source);
         var second = compiler.compile(source);
@@ -84,7 +84,7 @@ class ChapterGenerationBriefCompilerTest {
         String withoutPassages = compiler.compile(source).content();
         var ending = source.previousChapterEnding();
         var hit = new Hit(10, 1, 30, 1, 40, 1, 0, ending.length(), ending, 4);
-        when(passageMapper.search(eq(1L), eq(2), anyString(), anyString())).thenReturn(List.of(hit));
+        when(passageMapper.searchTop(eq(1L), eq(2), anyString(), anyString(), eq(20))).thenReturn(List.of(hit));
         var brief = compiler.compile(source);
         assertThat(brief.retrieval().top5()).hasSize(1);
         assertThat(brief.content()).isEqualTo(withoutPassages).contains(ending).doesNotContain("## 相关已发布正文");

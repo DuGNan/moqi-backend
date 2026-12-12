@@ -10,6 +10,16 @@ import java.util.function.Consumer;
 public interface LlmProvider {
 
     /**
+     * 按输入顺序生成文本向量。
+     *
+     * @param request 一批文本
+     * @return 与输入对齐的向量及用量
+     */
+    default LlmEmbeddingResponse embed(LlmEmbeddingRequest request) {
+        throw new LlmProviderException(LlmProviderError.UNSUPPORTED_CAPABILITY);
+    }
+
+    /**
      * 生成模型回复。
      *
      * @param request 模型请求
