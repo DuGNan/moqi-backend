@@ -1,5 +1,40 @@
 # 小说 Agent 评测运行说明
 
+## #234 边界专项离线复核
+
+从 WeWrite 总仓根目录执行，使用标准库。只运行构造样例时调用 `boundary_eval.diagnostics` 即可。完整回放需要 #207 和 #225 的本地归档。#233 合入前可从已审核提交 4bd152b 把 eval_contract.py 单独导出到专用 QA 目录，核对 Git blob 为 f0e3583c3105c808a6f78908ebbca7663e2f1a7a 后将该目录临时加入本进程 PYTHONPATH。合入后直接使用脚本同目录模块。MOQI_CONTRACT_CHECK 只控制跨仓兼容性测试。
+
+```powershell
+$qa = Join-Path (Get-Location) '.local/qa-artifacts/issue-234'
+New-Item -ItemType Directory -Force -Path $qa | Out-Null
+if (-not (Test-Path -LiteralPath 'moqi-backend/scripts/novel-agent-eval/eval_contract.py')) {
+    $module = Join-Path $qa 'eval_contract.py'
+    if (-not (Test-Path -LiteralPath $module)) {
+        python -I -B -c "import pathlib,subprocess,sys; data=subprocess.check_output(['git','-C','moqi-backend','show','4bd152b:scripts/novel-agent-eval/eval_contract.py']); pathlib.Path(sys.argv[1]).open('xb').write(data)" $module
+    }
+    if ((git hash-object --no-filters $module) -ne 'f0e3583c3105c808a6f78908ebbca7663e2f1a7a') { throw '契约模块不匹配' }
+    $env:PYTHONPATH = $qa
+}
+$env:MOQI_BOUNDARY_ARCHIVE = '1'
+$env:MOQI_CONTRACT_CHECK = '1'
+$env:MOQI_SUITE_ROOT = (Get-Location).Path
+python -B -X utf8 -m unittest discover -s moqi-backend/scripts/novel-agent-eval -v
+if ($LASTEXITCODE) { throw '边界专项校验失败' }
+@'
+from pathlib import Path
+import sys
+sys.path.insert(0, 'moqi-backend/scripts/novel-agent-eval')
+from boundary_eval import diagnostics
+from boundary_archive import replay
+from run import write
+root = Path.cwd()
+data = diagnostics(root / 'docs/评测/边界专项/v1')
+write(root / '.local/qa-artifacts/issue-234/report.json', data | replay(root))
+'@ | python -B -X utf8 -
+```
+
+新入口按时间顺序将 `event(stage, errors, observed=..., refs=...)` 交给 `grade(key, events, completed)`。语义裁决缺失传 None。报告用 `report(rows)` 按同一预登记批次汇总，不能跨臂混合。构造样例明示空记录，历史缺日志标为不可观测。报告含历史任务标识，不提交或公开。完整性规则与局限见总仓 `docs/评测/边界专项/v1/README.md`。
+
 后端主干提供章节讨论、场景规划、整章生成的正常 HTTP 入口。独立检查诊断复用运行中后端 jar 的编号证据检查、流式 Provider 和局部修订代码。默认 V5 的正常讨论和独立调用的实验检查分别计分。
 
 ## 模型输出对照
