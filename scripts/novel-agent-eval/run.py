@@ -278,9 +278,16 @@ def checker_probe(suite, probe, record, save, key, mapping, model, output, timeo
     request_file = output / (record["probe"] + ".checker-input.json")
     result_file = output / (record["probe"] + ".checker-output.json")
     model = mapping.get("configuration", {}).get("checkerModel", model)
+    mode = mapping.get("configuration", {}).get("checkerMode", "legacy")
+    if mode not in ("legacy", "sentence"):
+        raise EvidenceUnavailable("unknown checker mode in fixture mapping")
     request = {"candidate":probe["candidate"], "sources":sources, "key":key,
                "database":mapping["database"], "model":model["activeModel"], "provider":model["provider"],
                "configVersion":model["configVersion"], "outputTokens":mapping.get("checkerOutputTokens",8192)}
+    if mode == "sentence":
+        request["checkerMode"] = mode
+    if request_file.exists() and read(request_file) != request:
+        raise EvidenceUnavailable("checker input differs from the frozen diagnostic")
     write(request_file, request)
     if result_file.is_file():
         result = read(result_file)
@@ -291,6 +298,8 @@ def checker_probe(suite, probe, record, save, key, mapping, model, output, timeo
         save()
         result = run_diagnostic(jar,output,request_file,result_file,timeout)
         write(result_file,result)
+    if result.get("checkerMode", "legacy") != mode:
+        raise EvidenceUnavailable("checker output does not match the frozen checker mode")
     record["diagnostic"] = result
     if result.get("status") != "collected":
         raise EvaluatorFailed(str(result.get("reason") or result.get("error") or result.get("errorClass") or result.get("status")))

@@ -10,9 +10,9 @@ import com.dugnan.moqi.chapter.entity.AiTaskEntity;
 import com.dugnan.moqi.chapter.mapper.AiTaskMapper;
 
 /**
- * 在同一短事务内创建上下文快照并绑定 AI 任务。
- *
  * @author dgn
+ * @date 2026-07-28
+ * @description 在同一短事务内绑定 AI 任务的上下文快照及只读查询范围。
  */
 @Service
 public class StoryContextTaskBindingService {
@@ -21,16 +21,20 @@ public class StoryContextTaskBindingService {
 
     private final StoryContextEngine contextEngine;
     private final AiTaskMapper taskMapper;
+    private final StoryToolJournal toolJournal;
 
     /**
      * 创建上下文快照绑定服务。
      *
      * @param contextEngine 故事上下文引擎
      * @param taskMapper AI 任务数据访问对象
+     * @param toolJournal 与初始快照共同冻结的补查范围
      */
-    public StoryContextTaskBindingService(StoryContextEngine contextEngine, AiTaskMapper taskMapper) {
+    public StoryContextTaskBindingService(StoryContextEngine contextEngine, AiTaskMapper taskMapper,
+            StoryToolJournal toolJournal) {
         this.contextEngine = contextEngine;
         this.taskMapper = taskMapper;
+        this.toolJournal = toolJournal;
     }
 
     /**
@@ -62,6 +66,10 @@ public class StoryContextTaskBindingService {
             throw new StoryContextTaskBindingException();
         }
         task.setContextSnapshotId(snapshot.id());
+        if (command.profile() == StoryContextProfile.CHAPTER_DISCUSSION && command.currentMessageId() != null) {
+            toolJournal.bind(StoryToolJournal.discussion(snapshot.id(), command.currentMessageId()),
+                    task.getWorkId(), task.getChapterId(), task.getId(), snapshot.contentHash());
+        }
         task.setVersion(version + 1);
         return snapshot;
     }

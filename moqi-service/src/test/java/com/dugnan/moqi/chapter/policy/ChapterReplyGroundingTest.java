@@ -24,6 +24,37 @@ class ChapterReplyGroundingTest {
     private final List<LlmMessage> sources = List.of(new LlmMessage(LlmRole.USER, "乙腾出位置。甲顺手递过去。"));
 
     @Test
+    void ordinaryReviewNeverTreatsAssistantHistoryAsStoryEvidence() {
+        var material = List.of(
+                new LlmMessage(LlmRole.SYSTEM, "第4章第2版：何榆问季晴要不要一起留下。"),
+                new LlmMessage(LlmRole.ASSISTANT, "我想过何榆是为了修钟。"),
+                new LlmMessage(LlmRole.USER, "我们之前讨论过哪些方案？"));
+        var review = ParagraphEvidenceReview.bySentence("修钟是我提过的。", material, mapper);
+        var ordinary = review.request(4096);
+        assertThat(ordinary.messages().get(2).role()).isEqualTo(LlmRole.ASSISTANT);
+        assertThat(ordinary.messages().get(2).content()).contains("不可作为依据", "修钟").doesNotContain("【资料");
+    }
+
+    @Test
+    void initialAndAdditionalStoryEvidenceUseTheSameFactAndOpinionBoundary() {
+        var material = List.of(new LlmMessage(LlmRole.SYSTEM, "第2章第1版：贺白约周一在南站等。"));
+        var review = ParagraphEvidenceReview.bySentence("贺白约周一在北站等。", material, mapper);
+        var checked = review.request(4096);
+        assertThat(checked.messages().get(3).role()).isEqualTo(LlmRole.USER);
+        assertThat(checked.messages().get(3).content()).contains("同一件事", "地点", "没有提到", "读感")
+                .doesNotContain("这是对构思的即时读感", "贺白", "南站", "北站");
+        var extra = List.of(new LlmMessage(LlmRole.SYSTEM, "第1章第1版：贺白去买车票。"), material.get(0));
+        var supplemented = ParagraphEvidenceReview.bySentence("贺白约周一在北站等。", extra, mapper).request(4096);
+        assertThat(supplemented.messages().get(4)).isEqualTo(checked.messages().get(3));
+        assertThat(supplemented.messages().get(2).content()).contains("资料 2", "南站");
+        String change = """
+                {"修改":[{"句":1,"错处":"北站","替换":"南站","类别":"明确冲突","说明":"约定地点不同",
+                "依据":[{"资料":1,"段落":1,"原文":"贺白约周一在南站等"}]}]}
+                """;
+        assertThat(review.apply(change)).isEqualTo("贺白约周一在南站等。");
+    }
+
+    @Test
     void sentenceReviewCorrectsSeparateClaimsWithoutRewritingTheReadingBetweenThem() {
         String draft = "甲没让座。读着像是不舍得走。乙把伞丢掉了。\n\n乙把伞丢掉了。";
         var material = List.of(new LlmMessage(LlmRole.USER, "甲让座，乙把伞递给甲。"));
@@ -37,6 +68,66 @@ class ChapterReplyGroundingTest {
         assertThat(review.apply(raw)).isEqualTo("甲让座。读着像是不舍得走。乙把伞递给甲。\n\n乙把伞丢掉了。");
         assertThat(review.acceptedParagraphs()).containsExactly(1);
         assertThat(review.acceptedSentences()).containsExactlyInAnyOrder(1, 3);
+    }
+
+    @Test
+    void retryRechecksBothTheAnswerAndItsReasonWhenTheirSourcesWereMisnumbered() {
+        var records = List.of(new LlmMessage(LlmRole.SYSTEM, "顾南没看到改签通知。"),
+                new LlmMessage(LlmRole.USER, "他知道改签吗？"));
+        var review = ParagraphEvidenceReview.bySentence("知道。顾南看到了改签通知。", records, mapper);
+        String corrected = """
+                {"修改":[{"句":1,"错处":"知道。","替换":"不知道。","类别":"明确冲突","说明":"他不知道",
+                "依据":[{"资料":1,"段落":1,"原文":"顾南没看到改签通知。"}]},
+                {"句":2,"错处":"看到了","替换":"没看到","类别":"明确冲突","说明":"通知没有看到",
+                "依据":[{"资料":1,"段落":1,"原文":"顾南没看到改签通知。"}]}]}
+                """;
+        assertThatThrownBy(() -> review.apply(corrected.replace("\"资料\":1", "\"资料\":2")))
+                .hasMessageContaining("依据原句不在所引段落");
+        assertThat(review.retryInstructions()).contains("只复核候选句 1、2", "直接回答", "理由", "分别");
+        assertThat(review.retryInstructions()).contains("候选句 1 的第 1 条引文", "候选句 2 的第 1 条引文", "资料 1 段落 1")
+                .doesNotContain("顾南", "改签通知");
+        assertThat(review.apply(corrected)).isEqualTo("不知道。顾南没看到改签通知。");
+        assertThat(review.retryInstructions()).doesNotContain("条引文");
+    }
+
+    @Test
+    void retryLocatesAQuoteInNumberedSourcesWithoutAcceptingTheIncorrectCitation() {
+        var material = List.of(new LlmMessage(LlmRole.ASSISTANT, "我记得是纸箱。"),
+                new LlmMessage(LlmRole.USER, "是谁送来的？"),
+                new LlmMessage(LlmRole.SYSTEM, "孟川下了车。\n\n阿宁把纸袋递给孟川。"));
+        var review = ParagraphEvidenceReview.bySentence("孟川接到一只纸箱。", material, mapper);
+        String wrong = """
+                {"修改":[{"句":1,"错处":"纸箱","替换":"纸袋","类别":"明确冲突","说明":"物件不同",
+                "依据":[{"资料":2,"段落":1,"原文":"阿宁把纸袋递给孟川。"}]}]}
+                """;
+        assertThatThrownBy(() -> review.apply(wrong)).hasMessageContaining("依据原句不在");
+        assertThat(review.acceptedSentences()).isEmpty();
+        assertThat(review.retryInstructions()).contains("资料 3 段落 2", "重新判断").doesNotContain("阿宁", "纸袋");
+        String corrected = wrong.replace("\"资料\":2,\"段落\":1", "\"资料\":3,\"段落\":2");
+        assertThat(review.apply(corrected)).isEqualTo("孟川接到一只纸袋。");
+        var repeated = ParagraphEvidenceReview.bySentence("孟川接到一只纸箱。", material, mapper);
+        assertThatThrownBy(() -> repeated.apply(wrong)).hasMessageContaining("依据原句不在");
+        assertThatThrownBy(() -> repeated.apply(wrong)).hasMessageContaining("依据原句不在");
+        assertThat(repeated.acceptedSentences()).isEmpty();
+    }
+
+    @Test
+    void retryOmitsAmbiguousMissingAndAssistantOnlyQuotesAndRespectsAuthorBoundaries() {
+        var material = List.of(new LlmMessage(LlmRole.ASSISTANT, "青色扇子。"),
+                new LlmMessage(LlmRole.USER, "他拿了什么？"),
+                new LlmMessage(LlmRole.SYSTEM, "宋清拿了书。\n\n宋清拿了书。红色封面。"));
+        String wrong = """
+                {"修改":[{"句":1,"错处":"报纸","替换":"书","类别":"明确冲突","说明":"物件不同",
+                "依据":[{"资料":2,"段落":1,"原文":"宋清拿了书。"}]}]}
+                """;
+        for (String invalid : List.of(wrong, wrong.replace("宋清拿了书。", "青色扇子。"),
+                wrong.replace("宋清拿了书。", "没写过的细节。"),
+                wrong.replace("宋清拿了书。", "红色封面。").replace("明确冲突", "作者明确边界"))) {
+            var review = ParagraphEvidenceReview.bySentence("宋清拿了报纸。", material, mapper);
+            assertThatThrownBy(() -> review.apply(invalid)).hasMessageContaining("依据原句不在");
+            assertThat(review.retryInstructions()).doesNotContain("条引文", "资料 3", "资料 1");
+            assertThat(review.apply("{\"修改\":[]}")).isEqualTo("宋清拿了报纸。");
+        }
     }
 
     @Test

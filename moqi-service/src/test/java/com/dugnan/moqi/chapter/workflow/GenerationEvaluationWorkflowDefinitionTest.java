@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
@@ -12,12 +13,15 @@ import java.util.Map;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
+import com.dugnan.moqi.agent.AgentRunCallRegistry;
 import com.dugnan.moqi.agent.dto.AgentRuntimeModels.AgentStepExecutionContext;
 import com.dugnan.moqi.agent.dto.AgentRuntimeModels.AgentStepResult;
 import com.dugnan.moqi.chapter.dto.GenerationEvaluationModels.EvaluationFinding;
 import com.dugnan.moqi.chapter.service.impl.GenerationEvaluationServiceImpl;
 import com.dugnan.moqi.chapter.service.impl.GenerationEvaluationServiceImpl.EvaluationCallOwnership;
 import com.dugnan.moqi.config.service.UserConfigService;
+import com.dugnan.moqi.context.StoryToolJournal;
+import com.dugnan.moqi.context.StoryToolLoop;
 import com.dugnan.moqi.llm.LlmCallContext;
 import com.dugnan.moqi.llm.LlmExecutionConfig;
 import com.dugnan.moqi.llm.LlmProvider;
@@ -34,6 +38,71 @@ import org.mockito.ArgumentCaptor;
  * @description 验证正文评价工作流使用结构化 Provider 输出而不写入正文。
  */
 class GenerationEvaluationWorkflowDefinitionTest {
+
+    @Test
+    void exposesBoundEvidenceOnlyInTheIndependentEvaluationAndItsAudit() throws Exception {
+        String reference = "正文-76:0";
+        String response = validFinding("null", "\"第1段\"", "\"warning\"")
+                .replace("\"storyFactRef\":null", "\"storyFactRef\":\"" + reference + "\"");
+        Harness harness = harness("{\"sceneId\":null,\"generationContent\":\"小沈到家了。\"}", response);
+        when(harness.service().callOwnership(9L)).thenReturn(new EvaluationCallOwnership(21L, 22L, 23L));
+        when(harness.service().validateSemanticFindings(org.mockito.ArgumentMatchers.eq(9L),
+                org.mockito.ArgumentMatchers.anyList())).thenAnswer(invocation -> invocation.getArgument(1));
+        StoryToolLoop tools = mock(StoryToolLoop.class);
+        harness.workflow().setToolLoop(tools);
+        when(tools.enabled()).thenReturn(true);
+        var evidence = new StoryToolJournal.Evidence(reference, 76, 4, 2, 2, 0, 5, "第4章第2版：他出发了。");
+        when(tools.lookup(any(), any())).thenReturn(new StoryToolLoop.Result("verified", List.of(evidence)));
+
+        AgentStepResult result = harness.workflow().execute("semantic_evaluate", registeredContext());
+
+        verify(tools).evaluationContext("小沈到家了。");
+        ArgumentCaptor<StoryToolLoop.Job> job = ArgumentCaptor.forClass(StoryToolLoop.Job.class);
+        verify(tools).lookup(job.capture(), any());
+        assertThat(job.getValue().stage()).isEqualTo(StoryToolJournal.Stage.EVALUATION);
+        assertThat(job.getValue().key()).isEqualTo(StoryToolJournal.evaluation(9L));
+        assertThat(job.getValue().owner().aiTaskId()).isEqualTo(23L);
+        assertThat(job.getValue().owner().agentStepId()).isEqualTo(2L);
+        assertThat(result.outputSummary()).containsEntry("toolTraceHash", "verified")
+                .containsEntry("toolEvidenceCount", 1);
+        assertThat(result.outputSummary().toString()).doesNotContain(evidence.text());
+        List<?> findings = (List<?>) result.checkpointState().get("findings");
+        assertThat(((EvaluationFinding) findings.get(0)).storyFactRef()).isEqualTo(reference);
+        var request = ArgumentCaptor.forClass(LlmRequest.class);
+        verify(harness.provider()).generate(request.capture());
+        assertThat(request.getValue().messages().toString()).contains(reference, evidence.text());
+        assertThat(request.getValue().tools()).isEmpty();
+    }
+
+    @Test
+    void wholeChapterReflectionNeverOpensAStoryLookup() throws Exception {
+        Harness harness = harness("{\"generationContent\":\"候选\"}", "{\"findings\":[]}");
+        StoryToolLoop tools = mock(StoryToolLoop.class);
+        harness.workflow().setToolLoop(tools);
+        harness.workflow().evaluateReflection(9L, registeredContext());
+        verifyNoInteractions(tools);
+        verify(harness.service()).complete(9L, List.of());
+    }
+
+    @Test
+    void reEvaluationReadsFrozenEvidenceWithoutStartingAnotherPlanner() throws Exception {
+        Harness harness = harness("{}", "{\"findings\":[]}");
+        when(harness.service().revisedSemanticSource(9L)).thenReturn("{\"generationContent\":\"修订候选\"}");
+        when(harness.service().callOwnership(9L)).thenReturn(new EvaluationCallOwnership(21L, 22L, 23L));
+        StoryToolLoop tools = mock(StoryToolLoop.class);
+        harness.workflow().setToolLoop(tools);
+        when(tools.enabled()).thenReturn(true);
+        when(tools.lookup(any(), any())).thenReturn(StoryToolLoop.Result.empty());
+        harness.workflow().execute("re_evaluate", registeredContext());
+        ArgumentCaptor<StoryToolLoop.Job> job = ArgumentCaptor.forClass(StoryToolLoop.Job.class);
+        verify(tools).lookup(job.capture(), org.mockito.ArgumentMatchers.eq(List.of()));
+        assertThat(job.getValue().canceled().getAsBoolean()).isTrue();
+    }
+
+    private AgentStepExecutionContext registeredContext() {
+        return new AgentStepExecutionContext(1L, 2L, "semantic_evaluate", 1, "effect",
+                Map.of("reportId", 9L), Map.of("findings", List.of()), Map.of(), new AgentRunCallRegistry());
+    }
 
     @Test
     void bindsPersistedReportOwnershipToSemanticEvaluationCall() throws Exception {

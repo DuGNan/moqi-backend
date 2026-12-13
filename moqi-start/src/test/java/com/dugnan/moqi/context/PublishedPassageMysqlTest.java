@@ -7,6 +7,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 
@@ -24,13 +25,17 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import com.dugnan.moqi.release.mapper.PublishedPassageMapper;
 import com.dugnan.moqi.release.mapper.PublishedPassageEmbeddingMapper;
 import com.dugnan.moqi.release.mapper.PublishedPassageEmbeddingMapper.Embedding;
+import com.dugnan.moqi.release.mapper.StoryToolMapper;
+import com.dugnan.moqi.release.mapper.StoryToolMapper.Scope;
+import com.dugnan.moqi.release.mapper.StoryToolMapper.Source;
 
 /**
  * @author dgn
  * @date 2026-12-10
- * @description 在指定 QA MySQL 上通过真实分段索引和发布版本切换验证跨章召回边界。
+ * @description 使用指定 QA MySQL 的真实分段、知识来源和发布切换验证跨章召回与只读补查边界。
  */
-@EnabledIfEnvironmentVariable(named = "MOQI_208_MYSQL_DATABASE", matches = "moqi_(?:issue|qa)_208(?:_[a-z0-9_]+)?")
+@EnabledIfEnvironmentVariable(named = "MOQI_208_MYSQL_DATABASE",
+        matches = "moqi_(?:(?:issue|qa)_208(?:_[a-z0-9_]+)?|qa_225_[0-9a-f]{7,40})")
 class PublishedPassageMysqlTest {
 
     @Test
@@ -74,7 +79,14 @@ class PublishedPassageMysqlTest {
                 assertThat(retriever.retrieve(work, 18, query).top5())
                         .extracting(PublishedPassageRecall.Passage::revisionId)
                         .containsExactlyInAnyOrder(v1, late);
+                var sources = session.getMapper(StoryToolMapper.class);
+                assertThat(sources.current(work, foreign)).isNull();
+                Scope frozen = sources.current(work, first);
+                assertThat(frozen).isEqualTo(new Scope(work, first, r1, 1));
+                assertThat(retriever.lookup(frozen, query, null, Duration.ofSeconds(2)))
+                        .extracting(PublishedPassageRecall.Passage::revisionId).containsExactly(v1);
                 switchRelease(connection, work, r1, v1, r2, v2);
+                assertThat(retriever.lookup(frozen, query, null, Duration.ofSeconds(2))).isEmpty();
                 assertThat(retriever.retrieve(work, 3, query).top5())
                         .extracting(PublishedPassageRecall.Passage::revisionId)
                         .containsExactly(v2).doesNotContain(v3, late, foreignId);
@@ -85,6 +97,77 @@ class PublishedPassageMysqlTest {
                 removeWork(connection, work);
             }
         }
+    }
+
+    @Test
+    void limitsKnowledgeToTheBoundReleaseRevisionChapterAndWork() throws SQLException {
+        try (SqlSession session = session(false)) {
+            Connection db = session.getConnection();
+            try {
+                long work = work(db);
+                long other = work(db);
+                long current = release(db, work, 2, true);
+                long foreignRelease = release(db, other, 1, true);
+                long visible = knowledge(db, work, current, 2, "旧港");
+                knowledge(db, work, current, 9, "未来");
+                knowledge(db, other, foreignRelease, 2, "别书");
+                update(db, "UPDATE works SET current_story_release_id=? WHERE id=?", current, work);
+                update(db, "UPDATE works SET current_story_release_id=? WHERE id=?", foreignRelease, other);
+                long outside = revision(db, work, visible, 2, "废弃修订", "superseded");
+                long old = release(db, work, 1, false);
+                link(db, old, work, visible, 2, outside);
+                long unbound = insert(db, """
+                        INSERT INTO setting_entries(work_id,setting_type,name,content,source_chapter_id)
+                        VALUES(?,'character','阿南','未绑定设定',?)
+                        """, work, visible);
+                var mapper = session.getMapper(StoryToolMapper.class);
+                Scope scope = mapper.current(work, visible);
+                assertThat(mapper.cards(scope, "阿南")).extracting(Source::excerpt).containsExactly("阿南：旧港");
+                assertThat(mapper.cards(scope, "南先生")).extracting(Source::excerpt).containsExactly("阿南：旧港");
+                assertThat(mapper.summary(scope, 2)).extracting(Source::excerpt).containsExactly("旧港摘要");
+                assertThat(mapper.summary(scope, 9)).isEmpty();
+                assertThat(mapper.openThreads(scope)).extracting(Source::excerpt).containsExactly("旧港原句");
+                bindKnowledge(db, work, old, visible, outside, "setting", unbound);
+                assertThat(mapper.cards(scope, "阿南")).extracting(Source::excerpt).containsExactly("阿南：旧港");
+                update(db, "UPDATE story_release_knowledge_sources SET prose_revision_id=? WHERE release_id=?",
+                        outside, current);
+                assertThat(mapper.cards(scope, "阿南")).isEmpty();
+                assertThat(mapper.summary(scope, 2)).isEmpty();
+                assertThat(mapper.openThreads(scope)).isEmpty();
+            } finally {
+                session.rollback(true);
+            }
+        }
+    }
+
+    private long knowledge(Connection db, long work, long release, int number, String prefix) throws SQLException {
+        long chapter = chapter(db, work, number);
+        long revision = revision(db, work, chapter, 1, prefix + "原句。", "published");
+        link(db, release, work, chapter, number, revision);
+        long card = insert(db, """
+                INSERT INTO setting_entries(work_id,setting_type,name,aliases_json,content,source_chapter_id)
+                VALUES(?,'character','阿南',JSON_ARRAY('南先生'),?,?)
+                """, work, prefix, chapter);
+        long summary = insert(db, """
+                INSERT INTO chapter_summaries(work_id,chapter_id,summary,summary_status)
+                VALUES(?,?,?,'confirmed')
+                """, work, chapter, prefix + "摘要");
+        long thread = insert(db, """
+                INSERT INTO foreshadowing_items(work_id,source_chapter_id,title,description,source_text)
+                VALUES(?,?,'不应返回的标题','不应返回的回收计划',?)
+                """, work, chapter, prefix + "原句");
+        bindKnowledge(db, work, release, chapter, revision, "setting", card);
+        bindKnowledge(db, work, release, chapter, revision, "chapter_summary", summary);
+        bindKnowledge(db, work, release, chapter, revision, "foreshadowing", thread);
+        return chapter;
+    }
+
+    private void bindKnowledge(Connection db, long work, long release, long chapter, long revision,
+            String type, long id) throws SQLException {
+        update(db, """
+                INSERT INTO story_release_knowledge_sources(work_id,release_id,chapter_id,prose_revision_id,
+                    knowledge_type,knowledge_id,source_status,active_marker) VALUES(?,?,?,?,?,?,'current',1)
+                """, work, release, chapter, revision, type, id);
     }
 
     @Test
@@ -192,6 +275,9 @@ class PublishedPassageMysqlTest {
                 for (long visibleWork : List.of(work, foreign)) {
                     storeVisibleVectors(vectors, visibleWork, query);
                 }
+                assertThat(vectors.frozenVectors(work, 3, current, "qa:model"))
+                        .extracting(PublishedPassageEmbeddingMapper.VectorRow::revisionId).containsExactly(first);
+                assertThat(vectors.frozenVectors(work, 3, alternate, "qa:model")).isEmpty();
                 SemanticPassageIndex semantic = (w, cutoff, q) -> {
                     var visible = vectors.selectVisibleEmbeddings(w, cutoff, "qa:model");
                     return new SemanticPassageIndex.Result(new PublishedPassageRecall.SemanticSummary(
@@ -224,6 +310,10 @@ class PublishedPassageMysqlTest {
     }
 
     private SqlSession session() {
+        return session(true);
+    }
+
+    private SqlSession session(boolean autoCommit) {
         String schema = System.getenv("MOQI_208_MYSQL_DATABASE");
         String url = "jdbc:mysql://127.0.0.1:3306/" + schema + "?allowPublicKeyRetrieval=true&useSSL=false";
         var dataSource = new UnpooledDataSource("com.mysql.cj.jdbc.Driver", url,
@@ -233,7 +323,8 @@ class PublishedPassageMysqlTest {
         configuration.setLocalCacheScope(LocalCacheScope.STATEMENT);
         configuration.addMapper(PublishedPassageMapper.class);
         configuration.addMapper(PublishedPassageEmbeddingMapper.class);
-        return new SqlSessionFactoryBuilder().build(configuration).openSession(true);
+        configuration.addMapper(StoryToolMapper.class);
+        return new SqlSessionFactoryBuilder().build(configuration).openSession(autoCommit);
     }
 
     private long publish(Connection db, long work, long release, int number, String text) throws SQLException {

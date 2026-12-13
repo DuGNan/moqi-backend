@@ -206,6 +206,7 @@ public class AiTaskServiceImpl implements AiTaskService {
         retry.setRetryOfTaskId(source.getId());
         retry.setWorkId(source.getWorkId());
         retry.setChapterId(source.getChapterId());
+        retry.setContextSnapshotId(source.getContextSnapshotId());
         retry.setTaskInputJson(source.getTaskInputJson());
         retry.setDeleted(0);
         retry.setVersion(0);

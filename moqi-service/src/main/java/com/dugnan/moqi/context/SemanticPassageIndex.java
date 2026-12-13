@@ -1,9 +1,12 @@
 package com.dugnan.moqi.context;
 
+import java.time.Duration;
 import java.util.List;
 
 import com.dugnan.moqi.context.PublishedPassageRecall.Passage;
 import com.dugnan.moqi.context.PublishedPassageRecall.SemanticSummary;
+import com.dugnan.moqi.llm.LlmCallContext;
+import com.dugnan.moqi.release.mapper.StoryToolMapper.Scope;
 
 /**
  * @author dgn
@@ -20,6 +23,19 @@ public interface SemanticPassageIndex {
      * @return 通道状态和候选列表
      */
     Result search(long workId, int chapterNo, String query);
+
+    /**
+     * 使用只读路径，不能隐式调用带有补建行为的常规检索。
+     *
+     * @param scope 服务端冻结的故事范围
+     * @param query 本次查询的关键词
+     * @param context 向量调用的计费归属
+     * @param timeout 查询向量请求时限
+     * @return 已建索引的只读候选或降级状态
+     */
+    default Result searchExisting(Scope scope, String query, LlmCallContext context, Duration timeout) {
+        return Result.unconfigured();
+    }
 
     /**
      * 提供词法基线使用的空索引。
