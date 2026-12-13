@@ -59,11 +59,43 @@ def output_pair(db, item, final, has_output_table):
     return item
 
 
-def reply_reviews(db, task_id, call_id, binding, sources, has_output_table):
+def tool_trace(db, work, chapter, kind, ids, parent, expected=None):
+    """Export only this frozen task's scope, preserving rejected calls and partial attempts."""
+    if kind not in ("reply", "evaluation"):
+        raise ValueError("unknown story tool scope")
+    key = "story-tools-v1:" + kind + ":" + ":".join(str(int(value)) for value in ids)
+    rows = db.query(
+        "SELECT JSON_OBJECT('snapshotId',s.id,'version',s.snapshot_version,'hash',s.content_hash,"
+        "'entry',s.snapshot_json->'$.toolTrace','callId',c.id,'operation',c.operation_type,"
+        "'logicalId',c.logical_call_id,'callStatus',c.call_status) "
+        "FROM story_context_snapshots s LEFT JOIN llm_model_calls c ON "
+        "c.id=s.snapshot_json->'$.toolTrace.modelCallId' AND c.work_id=s.work_id AND c.chapter_id=s.chapter_id "
+        "AND c.ai_task_id=s.snapshot_json->'$.toolTrace.taskId' AND c.deleted=0 "
+        f"WHERE s.work_id={int(work)} AND s.chapter_id={int(chapter)} AND s.scope_key='{key}' AND s.deleted=0 "
+        "ORDER BY s.snapshot_version"
+    )
+    events = [json.loads(row) for row in rows.splitlines()]
+    if not events:
+        return {"status": "unobservable" if expected else "absent"}
+    scope = (events[0].get("entry") or {}).get("scope") or {}
+    if (scope.get("workId"), scope.get("chapterId")) != (work, chapter):
+        return {"status": "invalid", "reason": "tool scope mismatch"}
+    for version, event in enumerate(events, 1):
+        entry = event.get("entry") or {}
+        if (event.get("version") != version or entry.get("scope") != scope or not event.get("hash")
+                or entry.get("parent") != parent or (version == 1) != (entry.get("stage") == "SCOPE")):
+            return {"status": "invalid", "reason": "tool snapshot chain mismatch"}
+        if entry.get("modelCallId") is not None and (
+                event.get("callId") != entry["modelCallId"] or event.get("logicalId") != entry.get("logicalId")):
+            return {"status": "invalid", "reason": "tool call mismatch"}
+        parent = event["hash"]
+    if expected and expected != parent:
+        return {"status": "invalid", "reason": "tool audit fingerprint mismatch"}
+    return {"status": "observed", "events": events}
+
+
+def reply_reviews(db, task_id, call_id, binding, sources, has_output_table, audit):
     task, work, chapter = int(task_id), int(binding["workId"]), int(binding["chapterId"])
-    row = db.query(f"SELECT reply_review_json FROM ai_tasks WHERE id={task} AND work_id={work} "
-                   f"AND chapter_id={chapter} AND deleted=0 AND reply_review_json IS NOT NULL")
-    audit = json.loads(row) if row else {}
     calls = db.query(f"SELECT id FROM llm_model_calls WHERE ai_task_id={task} AND work_id={work} "
                      f"AND chapter_id={chapter} AND workflow_type='conversation_reply' "
                      "AND operation_type='review_reply' AND deleted=0 ORDER BY id")
@@ -98,7 +130,7 @@ def evaluation_traces(db, record, binding, has_output_table):
     rows = db.query(
         "SELECT JSON_OBJECT('reportId',r.id,'callId',c.id,'reportStatus',r.report_status,"
         "'conclusion',r.conclusion,'findings',r.findings_json,'operation',c.operation_type,"
-        "'sourceSnapshotId',r.context_snapshot_id,'sourceFingerprint',r.input_fingerprint,"
+        "'sourceSnapshotId',r.context_snapshot_id,'sourceFingerprint',r.input_fingerprint,'runId',r.agent_run_id,"
         "'reportModelCallId',r.model_call_id) "
         "FROM chapter_generation_evaluation_reports r LEFT JOIN llm_model_calls c "
         "ON c.ai_task_id=r.ai_task_id AND c.work_id=r.work_id AND c.chapter_id=r.chapter_id "
@@ -110,6 +142,9 @@ def evaluation_traces(db, record, binding, has_output_table):
     )
     reports = [json.loads(row) for row in rows.splitlines()]
     for report in reports:
+        if report.get("runId"):
+            report["toolTrace"] = tool_trace(db, work, chapter, "evaluation", [report["reportId"]],
+                                             report["sourceFingerprint"])
         report["rawOutput"] = (raw_output(db, report["callId"], has_output_table) if report["callId"]
                                else {"status": "unobservable", "reason": "no matching evaluator call"})
         # The report is the workflow's final aggregate, not the parsed result of every attempt.
@@ -119,7 +154,7 @@ def evaluation_traces(db, record, binding, has_output_table):
     return reports
 
 
-def task_trace(db, task_id, binding, operation, sources):
+def task_trace(db, task_id, binding, operation, sources, audit=None):
     task = int(task_id)
     work, chapter = int(binding["workId"]),int(binding["chapterId"])
     lines=db.query("SELECT id,COALESCE(policy_version,''),call_status FROM llm_model_calls WHERE deleted=0 "
@@ -131,16 +166,27 @@ def task_trace(db, task_id, binding, operation, sources):
     if len(successes) != 1:
         return dict(result, status="unobservable", reason="requires exactly one successful product call")
     result["callId"] = int(successes[0][0])
+    kind = "source_snapshot_for_verified_request_path"
     if operation == "generate_reply" and successes[0][1] != "chapter-reply-policy-v5":
-        return dict(result, status="unobservable", reason="snapshot-to-request mapping unverified for reply policy")
-    row=db.query("SELECT s.id,s.snapshot_json FROM ai_tasks a JOIN story_context_snapshots s ON s.id=a.context_snapshot_id "
-                 f"WHERE a.id={task} AND a.work_id={work} AND a.chapter_id={chapter} AND s.work_id={work} AND s.chapter_id={chapter}")
+        request = (audit or {}).get("generationRequest") or {}
+        if ((audit or {}).get("generationCallId") != result["callId"]
+                or not isinstance(request.get("messages"), list) or not request["messages"]):
+            return dict(result, status="unobservable", reason="no matching compiled request for reply policy")
+        kind = "frozen_snapshot_with_compiled_request"
+        result["compiledRequest"] = request
+    row=db.query("SELECT s.id,s.content_hash,COALESCE(a.task_input_json->>'$.messageId',''),s.snapshot_json "
+                 "FROM ai_tasks a JOIN story_context_snapshots s ON s.id=a.context_snapshot_id "
+                 f"WHERE a.id={task} AND a.work_id={work} AND a.chapter_id={chapter} AND s.work_id={work} "
+                 f"AND s.chapter_id={chapter} AND a.deleted=0 AND s.deleted=0")
     if not row:
         return dict(result,status="unobservable",reason="no scope-matching frozen context")
-    sid,raw=row.split("\t",1)
+    sid,parent,message,raw=row.split("\t",3)
+    if operation == "generate_reply" and message.isdigit():
+        result["toolTrace"] = tool_trace(db, work, chapter, "reply", [sid, message], parent,
+                                         (audit or {}).get("toolTraceHash"))
     snapshot=json.loads(raw)
     items=snapshot["items"]
-    return dict(result,status="observed",kind="source_snapshot_for_verified_request_path",
+    return dict(result,status="observed",kind=kind,
                 operation=operation,snapshotId=int(sid),items=items,decisions=snapshot.get("decisions",[]),
                 matchedExactSourceTexts=exact_mentions(items,sources), **frozen_ranking(snapshot))
 
@@ -187,18 +233,26 @@ def generation_trace(db,record,binding,sources):
 
 def diagnostic_trace(db, record, manifest):
     diag=record.get("diagnostic",{})
+    mode = manifest.get("configuration", {}).get("checkerMode", "legacy")
+    if mode not in ("legacy", "sentence") or diag.get("checkerMode", "legacy") != mode:
+        return {"status":"unobservable", "reason":"diagnostic checker mode mismatch"}
     meta=diag.get("metadata") or {}
     if meta.get("modelCallId") is None:
         return {"status":"unobservable","reason":"no observed diagnostic call ID"}
     cid=int(meta["modelCallId"])
     key = "eval-" + digest((manifest["namespace"] + ":" + manifest["arm"] + ":" + record["probe"]).encode())[:28]
     row=db.query("SELECT JSON_OBJECT('callId',id,'callStatus',call_status,'totalTokens',total_tokens,"
+                 "'template',prompt_template_version,"
                  "'elapsedMillis',elapsed_millis,'estimatedCost',estimated_cost,'currency',currency,'costStatus',cost_status) "
                  f"FROM llm_model_calls WHERE id={cid} AND workflow_type='novel_agent_eval' AND operation_type='review_reply' "
                  f"AND logical_call_id='{key}' AND deleted=0")
     if not row:
         return {"status":"unobservable","reason":"diagnostic ledger ownership or operation mismatch"}
-    return {"status":"observed","kind":"isolated_checker","call":json.loads(row),"diagnosticStatus":diag.get("status")}
+    call = json.loads(row)
+    if not diag.get("template") or call.get("template") != diag["template"]:
+        return {"status":"unobservable","reason":"diagnostic template differs from call ledger"}
+    return {"status":"observed","kind":"isolated_checker","call":call,"checkerMode":mode,
+            "diagnosticStatus":diag.get("status")}
 
 
 def main():
@@ -237,9 +291,13 @@ def main():
         try:
             if action=="discussion":
                 for t in r["turns"]:
-                    item=task_trace(db,t["taskId"],binding,"generate_reply",sources)
+                    row = db.query(f"SELECT reply_review_json FROM ai_tasks WHERE id={int(t['taskId'])} "
+                                   f"AND work_id={int(binding['workId'])} AND chapter_id={int(binding['chapterId'])} "
+                                   "AND deleted=0 AND reply_review_json IS NOT NULL")
+                    audit = json.loads(row) if row else {}
+                    item=task_trace(db,t["taskId"],binding,"generate_reply",sources,audit)
                     item["reviews"], matches = reply_reviews(
-                        db, t["taskId"], item.get("callId"), binding, sources, has_output_table)
+                        db, t["taskId"], item.get("callId"), binding, sources, has_output_table, audit)
                     if matches is not None and item.get("callId"):
                         item["compiledRequestExactSourceMatches"] = matches
                     item["resultMessageId"] = t.get("resultMessageId")

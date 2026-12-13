@@ -304,6 +304,7 @@ class AiTaskServiceImplTest {
     @Test
     void createsTraceableRetryTaskForCanceledReply() {
         AiTaskEntity source = task(9001L, "canceled");
+        source.setContextSnapshotId(87L);
         source.setTaskInputJson("""
                 {"schemaVersion":1,"messageId":11,"conversationId":8,
                  "replyMode":"explore","replyDepth":"brief",
@@ -316,6 +317,7 @@ class AiTaskServiceImplTest {
         when(taskMapper.selectOne(any())).thenReturn(null);
         when(taskMapper.insert(any(AiTaskEntity.class))).thenAnswer(invocation -> {
             AiTaskEntity retry = invocation.getArgument(0);
+            assertThat(retry.getContextSnapshotId()).isEqualTo(87L);
             retry.setId(9002L);
             return 1;
         });

@@ -30,7 +30,7 @@ public interface LlmModelCallMapper extends BaseMapper<LlmModelCallEntity> {
     @Insert("""
             INSERT INTO llm_eval_output_evidence (call_id, output_text, truncated, redacted)
             SELECT #{callId}, #{output}, #{truncated}, #{redacted}
-            WHERE REGEXP_LIKE(DATABASE(), '^moqi_(issue_207|qa_207)(_[a-z0-9_]+)?$', 'c')
+            WHERE REGEXP_LIKE(DATABASE(), '^moqi_((issue_207|qa_207)(_[a-z0-9_]+)?|qa_225_[0-9a-f]{7,40})$', 'c')
             """)
     int insertEvalOutput(@Param("callId") Long callId, @Param("output") String output,
             @Param("truncated") boolean truncated, @Param("redacted") boolean redacted);
