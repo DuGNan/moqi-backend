@@ -8,6 +8,36 @@
 
 trace.py 导出的 rawOutput 和 finalOutput 关联同一产品任务。讨论另含按调用排列的 reviews 和实际通过检查的阶段文本。检查审计中已有编译请求时，仅导出题库原文的精确命中位置和来源 ID。其他路径导出冻结输入依据。整章评价报告通过其模型调用 ID 关联最终报告。缺少调用、结果或历史原文时，各字段记录自己的观测状态。score.py 可传 --trace-index <证据目录/index.json> 汇总同一运行的配对覆盖；事实归因沿用独立标注。
 
+## #235 RAG 专项离线回归
+
+在后端执行 `mvn clean verify` 生成本次 jar，再从总仓根目录运行以下 PowerShell 7 命令。需要 JDK 17 或更高版本。Python 只使用标准库。普通测试不会默认读取私有历史样本。运行全部测试需要本地 #208-v2、#224、#225 受控归档和总仓 RAG 专项 v1。输出目录必须尚未创建。
+
+```powershell
+$data = 'docs/评测/RAG专项/v1'
+foreach ($line in Get-Content -LiteralPath "$data/SHA256SUMS.txt") {
+    $hash, $name = $line -split '  '
+    if ((Get-FileHash -LiteralPath (Join-Path $data $name)).Hash -ne $hash) { throw "哈希不符 $name" }
+}
+$env:MOQI_SUITE_ROOT = (Get-Location).Path
+$env:MOQI_RAG_OUTPUT = Join-Path $env:MOQI_SUITE_ROOT ".local/qa-artifacts/issue-235/$([guid]::NewGuid().ToString('N'))"
+$env:MOQI_RAG_ARCHIVE = '1'
+python -I -S -B -X utf8 -m unittest discover -s moqi-backend/scripts/novel-agent-eval -v
+if ($LASTEXITCODE) { throw 'RAG 专项复核失败，保留本次输出' }
+@'
+import os, sys
+from pathlib import Path
+sys.path.insert(0, 'moqi-backend/scripts/novel-agent-eval')
+from rag_archive import replay
+from run import write
+write(Path(os.environ['MOQI_RAG_OUTPUT']) / 'archive.json', replay(Path.cwd()))
+'@ | python -I -S -B -X utf8 -
+if ($LASTEXITCODE) { throw '历史证据导出失败' }
+```
+
+统一入口可调用 `rag_pairs.experiment(directory, jar, output)` 输出 jobs.json、ranking.json 和 pairs.json。RagProbe.java 由脚本在 QA 目录编译，使用当前包的检索类和内存候选，未连接数据库或模型。给生成端只传每个 packets 下所选臂的 question 和 passages，评分器和完整结果文件不能随请求传送。packetCoverage 仅指离线材料包。实际请求另以 `rag_eval.measure` 计分，初次排名和可见材料使用 #207 的 sourceIds、sourceRoles 与 supports，补查不得混入初次排名。used 由评审核定为事实 ID 到原始已支持断言序号的映射。无法核实时传 None。
+
+`rag_archive.replay(root)` 分别返回历史产品、模拟向量和工具轨迹，缺少已建库及真实 Embedding 的对照保持空值。历史归档需保留原始字节与试次，不能自动替换冻结哈希。全量明细和展开的运行依赖仅留在本地 QA 目录。
+
 ## 准备隔离环境
 
 复用已存成绩前核对题库的 SHA-256。Windows 检出若把 LF 转成 CRLF，可在总仓执行 `git -c core.autocrlf=false archive --format=zip --output=<隔离目录>/suite.zip <评测文档提交> -- docs/评测/小说Agent评测用例.v1.json`，解压并让 `--suite` 指向归档中的 JSON。这样可以复用索引中的原始字节和分数。
