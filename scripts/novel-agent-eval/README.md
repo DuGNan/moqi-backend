@@ -110,3 +110,30 @@ python -B -X utf8 scripts/novel-agent-eval/score.py --suite $suitePath --run $ev
 python -B -X utf8 scripts/novel-agent-eval/score.py --suite $suitePath --run <候选目录> --annotations <候选标注> --output <对比报告> --baseline-report <基线报告JSON> --baseline-mapping $mappingPath --mapping <候选映射>
 python -B -X utf8 -m unittest discover -s scripts/novel-agent-eval -p 'test_*.py' -v
 ```
+
+## 专项契约与 #207 兼容性复算
+
+在 WeWrite 总仓根目录运行下列 PowerShell 7 命令。需要总仓的 `docs/评测/专项契约/v1`、可读取后端历史提交的 Git 仓库及获准的本地 #207 归档。历史字节级核验使用 Windows CPython 3.13.2 和标准库。无需数据库、密钥或模型。输出目录每次新建，保留失败现场。原始档案不变。
+
+```powershell
+$qa = Join-Path (Get-Location) '.local/qa-artifacts/issue-233'
+$env:MOQI_SUITE_ROOT = (Get-Location).Path
+$env:MOQI_REPLAY_OUTPUT = Join-Path $qa ([guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $qa | Out-Null
+$checker = Join-Path $qa 'checker.py'
+if (-not (Test-Path -LiteralPath $checker)) {
+    python -I -B -c "import pathlib,subprocess,sys; data=subprocess.check_output(['git','-C','moqi-backend','show','78d820e9:scripts/novel-agent-eval/checker.py']); pathlib.Path(sys.argv[1]).open('xb').write(data)" $checker
+    if ($LASTEXITCODE) { throw '缺少已冻结的 checker.py，检查后端提交历史' }
+}
+python -I -S -B -X utf8 -m unittest discover -s moqi-backend/scripts/novel-agent-eval -v
+if ($LASTEXITCODE) { throw '专项复算失败，请检查首次失败信息' }
+Get-FileHash -LiteralPath (Join-Path $env:MOQI_REPLAY_OUTPUT 'frozen.json')
+```
+
+`archive_v1.replay(root, archive, checker, output)` 读取总仓路径、issue-207 归档目录、显式补齐的依赖文件和未创建的输出路径。先验证清单与所有输入，只在空目录复制已验哈希的评分依赖。冻结评分器用 -I -S -B 运行，禁止借用本地 PYTHONPATH、site 或缓存。当前评分器还会独立复算小集和全量，逐项与两份报告比对。输出 frozen.json、comparison.json 和 runtime 仅留在本地 QA。期望全量 25 次、小集 10 次，历史结论 blocked，详细哈希以主干索引为准。复算成功仅表示兼容。普通单元测试未显式设置 MOQI_REPLAY_OUTPUT 时不读取私有归档，缺少总仓样例时跳过跨仓测试。
+
+### #213 调用约定
+
+从本脚本目录导入 `eval_contract`，以 `read_json` 读取文件，拒绝重复字段。directory 指向总仓的专项契约 v1 目录。运行端调用 `prompt_material(directory, case, refs)` 取得问题和选定材料，不能直接发送夹具。评审端调用 `validate(directory, case, gold, events, result, expected=plan)`，或按同臂同条件调用 `validate_batch(directory, cases, judgments, event_sets, results, plans=plans)`。计划独立来自预登记清单，不能从结果反推。返回每试次状态、证据覆盖和未知处理计数。ValueError 表示数据或边界核验失败，必须保留原始事件并中止该批次的通过判定。
+
+四份 Schema 只使用封闭对象、类型、常量、枚举、下限和唯一数组。校验模块仅支持此子集。增加关键字时同步扩展和验证。样例能用 PowerShell 的 Test-Json 与对应的 *.schema.json 独立交叉校验。
