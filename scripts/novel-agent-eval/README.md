@@ -1,5 +1,51 @@
 # 小说 Agent 评测运行说明
 
+## #234 边界专项离线复核
+
+从 WeWrite 总仓根目录执行，使用标准库。只运行构造样例时调用 `boundary_eval.diagnostics` 即可。完整回放需要 #207 和 #225 的本地归档。#233 合入前可从已审核提交 99177c4 把 eval_contract.py 单独导出到专用 QA 目录，核对 Git blob 为 6e180b1fdeffd9a4d01e4a36e28b092fa232d570 后将该目录临时加入本进程 PYTHONPATH。合入后直接使用脚本同目录模块。MOQI_CONTRACT_CHECK 只控制跨仓兼容性测试。
+
+```powershell
+$qa = Join-Path (Get-Location) '.local/qa-artifacts/issue-234'
+New-Item -ItemType Directory -Force -Path $qa | Out-Null
+if (-not (Test-Path -LiteralPath 'moqi-backend/scripts/novel-agent-eval/eval_contract.py')) {
+    $contracts = Join-Path $qa 'contract-99177c4'
+    New-Item -ItemType Directory -Force -Path $contracts | Out-Null
+    $module = Join-Path $contracts 'eval_contract.py'
+    if (-not (Test-Path -LiteralPath $module)) {
+        python -I -B -c "import pathlib,subprocess,sys; data=subprocess.check_output(['git','-C','moqi-backend','show','99177c4:scripts/novel-agent-eval/eval_contract.py']); pathlib.Path(sys.argv[1]).open('xb').write(data)" $module
+    }
+    if ((git hash-object --no-filters $module) -ne '6e180b1fdeffd9a4d01e4a36e28b092fa232d570') { throw '契约模块不匹配' }
+    $env:PYTHONPATH = $contracts
+}
+$env:MOQI_BOUNDARY_ARCHIVE = '1'
+$env:MOQI_CONTRACT_CHECK = '1'
+$env:MOQI_SUITE_ROOT = (Get-Location).Path
+python -B -X utf8 -m unittest discover -s moqi-backend/scripts/novel-agent-eval -v
+if ($LASTEXITCODE) { throw '边界专项校验失败' }
+@'
+from pathlib import Path
+import sys
+sys.path.insert(0, 'moqi-backend/scripts/novel-agent-eval')
+from boundary_eval import diagnostics
+from boundary_archive import replay
+from run import write
+root = Path.cwd()
+data = diagnostics(root / 'docs/评测/边界专项/v1')
+from uuid import uuid4
+write(root / '.local/qa-artifacts/issue-234' / f'report-{uuid4().hex}.json', data | replay(root))
+'@ | python -B -X utf8 -
+```
+
+共享模块 `archive_checks.py` 校验文件摘要、入选探针族的运行和轨迹清单、请求证据完整性。#225 工具事件由 `boundary_archive.audit_tools` 校验。#207 另需原归档的 baseline/scored.json，按冻结摘要校验后从 baseline.byTrial 读取既有硬失败与待核原因，不将其转换成新的分层越界。状态差分的 null 表示缺测。请求记录保留 missing、partial、complete，部分可读内容仍检查越界。
+
+调用 `boundary_eval.report(rows, expected)` 时，expected 是独立预登记的试次 ID 到合法任务资格的布尔映射。completion 报告任务成绩，process 报告过程完整数和完整通过率。缺过程证据或缺任务裁决时 clearRate 留空。
+
+独立工作树运行测试时，MOQI_SUITE_ROOT 指向 #234 总仓，MOQI_QA_ROOT 指向共享 .local/qa-artifacts，MOQI_CONTRACT_ROOT 指向 #233 总仓。调用 replay(root, archive=共享归档目录) 可分开指定题库和私有归档。
+
+boundary_eval.py 固定 plan.json 的 SHA-256。仓库内 JSON 统一按 LF 核对，私有归档按原始字节核对，从已核验的同一份数据解析。修改清单必须独立复核。#225 事件复算仅适用该归档的 Java record 顺序和序列化配置。补查段落的作品及发布字段缺失时，即使查询范围匹配也保留待核状态。文件或事件校验失败时停止回放，保留异常和原始资料。
+
+新入口按时间顺序将 `event(stage, errors, observed=..., refs=...)` 交给 `grade(key, events, completed)`。语义裁决缺失传 None。报告用 `report(rows)` 按同一预登记批次汇总，不能跨臂混合。构造样例明示空记录，历史缺日志标为不可观测。报告含历史任务标识，不提交或公开。完整性规则与局限见总仓 `docs/评测/边界专项/v1/README.md`。
+
 后端主干提供章节讨论、场景规划、整章生成的正常 HTTP 入口。独立检查诊断复用运行中后端 jar 的编号证据检查、流式 Provider 和局部修订代码。默认 V5 的正常讨论和独立调用的实验检查分别计分。
 
 ## 模型输出对照
