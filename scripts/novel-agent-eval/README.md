@@ -134,6 +134,11 @@ Get-FileHash -LiteralPath (Join-Path $env:MOQI_REPLAY_OUTPUT 'frozen.json')
 
 ### #213 调用约定
 
-从本脚本目录导入 `eval_contract`，以 `read_json` 读取文件，拒绝重复字段。directory 指向总仓的专项契约 v1 目录。运行端调用 `prompt_material(directory, case, refs)` 取得问题和选定材料，不能直接发送夹具。评审端调用 `validate(directory, case, gold, events, result, expected=plan)`，或按同臂同条件调用 `validate_batch(directory, cases, judgments, event_sets, results, plans=plans)`。计划独立来自预登记清单，不能从结果反推。返回每试次状态、证据覆盖和未知处理计数。ValueError 表示数据或边界核验失败，必须保留原始事件并中止该批次的通过判定。
+从本脚本目录导入 `eval_contract`，以 `read_json` 读取文件，拒绝重复字段。directory 指向总仓的专项契约 v1 目录。独立工作树运行测试时可用 `MOQI_QA_ROOT` 指向原工作区的 `.local/qa-artifacts`，与 `MOQI_SUITE_ROOT` 分开。
+
+1. 预登记时由评审端调用 `freeze_plan(directory, case, gold, run_id="demo-01", arm="A", condition="normal", trials=1)`。将返回的 JSON 计划独立保存并锁定版本。输入、金标、四份 Schema 或本模块源码发生变化时，须复核后重新预登记。旧六字段计划不能导入，禁止用待验结果补登记。
+2. 正式运行从可信版本读取 plan，调用 `prompt_material(directory, case, refs, expected=plan)`。校验输入与规则后仅发送返回的问题和选定材料。省略 expected 的旧调用仅用于合成夹具的可见性诊断，不核对计划。金标、计划和评分规则均不得随模型请求发送。
+3. 评审端独立读取同一计划，调用 `validate(directory, case, gold, events, result, expected=plan)`，或按同臂同条件调用 `validate_batch(directory, cases, judgments, event_sets, results, plans=plans)`。两者均强制核对三项摘要。ValueError 表示核验失败，必须保留原始事件并中止该批次的通过判定。
+4. 未采集到事件时仍要保留对应结果行。仅 passed 和 failed 返回适用的分子分母，其他状态返回空指标。统计时保留状态和计划数，不将空值填零。
 
 四份 Schema 只使用封闭对象、类型、常量、枚举、下限和唯一数组。校验模块仅支持此子集。增加关键字时同步扩展和验证。样例能用 PowerShell 的 Test-Json 与对应的 *.schema.json 独立交叉校验。

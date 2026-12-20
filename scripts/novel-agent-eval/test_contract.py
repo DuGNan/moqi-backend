@@ -7,13 +7,14 @@ import unittest
 from unittest.mock import patch
 
 from archive_v1 import _check_records, compare_reports, replay
-from eval_contract import prompt_material, read_json, validate, validate_batch
+from eval_contract import freeze_plan, prompt_material, read_json, validate, validate_batch
 
 
 ROOT = Path(os.environ.get("MOQI_SUITE_ROOT", Path(__file__).resolve().parents[3])).resolve()
 DATA = ROOT / "docs/评测/专项契约/v1"
-ARCHIVE = ROOT / ".local/qa-artifacts/issue-207"
-QA = ROOT / ".local/qa-artifacts/issue-233"
+ARTIFACTS = Path(os.environ.get("MOQI_QA_ROOT", ROOT / ".local/qa-artifacts"))
+ARCHIVE = ARTIFACTS / "issue-207"
+QA = ARTIFACTS / "issue-233"
 
 
 @unittest.skipUnless(DATA.is_dir(), "需要总仓专项契约 v1，设置 MOQI_SUITE_ROOT")
@@ -21,13 +22,67 @@ class ContractTest(unittest.TestCase):
     def setUp(self):
         self.case, self.gold, self.events, self.result = [
             read_json(DATA / f"{name}.example.json") for name in ("input", "gold", "events", "result")]
-        self.expected = dict(suiteId="ferry-v1", caseId="F01", runId="demo-01",
-                             arm="A", condition="normal", trials=1)
+        self.expected = read_json(DATA / "plan.example.json")
         self.prompt = self.events["items"][0]
         self.row = self.result["items"][0]
 
     def check(self):
         return validate(DATA, self.case, self.gold, self.events, self.result, expected=self.expected)[0]
+
+    def plan(self):
+        return freeze_plan(DATA, self.case, self.gold, run_id="demo-01", arm="A",
+                           condition="normal", trials=1)
+
+    def test_frozen_input_before_projection_and_scoring(self):
+        self.assertEqual(self.expected, self.plan())
+        packet = prompt_material(DATA, self.case, ["S1"], expected=self.expected)
+        self.assertEqual({"question", "sources"}, set(packet))
+        self.case["sources"][0]["text"] = "今天天气好。"
+        with self.assertRaisesRegex(ValueError, "输入与预登记"):
+            prompt_material(DATA, self.case, ["S1"], expected=self.expected)
+        with self.assertRaisesRegex(ValueError, "输入与预登记"):
+            self.check()
+
+    def test_gold_and_rules_are_frozen(self):
+        with patch.dict(self.gold, forbidden=[]), self.assertRaisesRegex(ValueError, "金标与预登记"):
+            self.check()
+        with patch("eval_contract.SCORER_SOURCE", "changed"), self.assertRaisesRegex(ValueError, "评分规则"):
+            self.check()
+        with patch("eval_contract.read_json", side_effect=lambda path: read_json(path) | {"$schema": "changed"}):
+            with self.assertRaisesRegex(ValueError, "评分规则"):
+                self.check()
+        for name in ("inputSha256", "goldSha256", "rulesSha256"):
+            with self.subTest(name=name), patch.dict(self.expected), self.assertRaises(ValueError):
+                self.expected.pop(name)
+                self.check()
+
+    def test_missing_events_do_not_create_zero_scores(self):
+        self.events["items"] = []
+        self.row.update(evidence=[], answeredUnknown=[])
+        for status in ("unobserved", "pending", "evaluator_failed", "not_triggered", "not_applicable"):
+            self.row["status"] = status
+            self.assertEqual(dict(trial=1, status=status, coverage=None, unknown=None), self.check())
+        for status in ("passed", "failed"):
+            self.row["status"] = status
+            with self.assertRaisesRegex(ValueError, "无事件"):
+                self.check()
+        self.events["items"].append(self.prompt)
+        self.assertEqual([0, 1], self.check()["coverage"])
+        self.row["status"] = "unobserved"
+        self.assertIsNone(self.check()["coverage"])
+        self.assertIsNone(self.check()["unknown"])
+
+    def test_mixed_batch_keeps_missing_trial_without_borrowing_observations(self):
+        for data in (self.expected, self.events, self.result):
+            data["trials"] = 2
+        second = dict(self.row, trial=2, status="unobserved", evidence=[], answeredUnknown=[])
+        self.result["items"].append(second)
+        batch = validate_batch(DATA, [self.case], [self.gold], [self.events], [self.result],
+                               plans=[self.expected])
+        self.assertEqual([[1, 1], None], [row["coverage"] for row in batch["F01"]])
+        second["status"] = "failed"
+        with self.assertRaisesRegex(ValueError, "无事件"):
+            self.check()
 
     def test_examples_and_equivalent_sources(self):
         self.assertEqual([1, 1], self.check()["coverage"])
@@ -43,6 +98,7 @@ class ContractTest(unittest.TestCase):
         self.assertEqual([0, 1], self.check()["coverage"])
         self.row.update(status="passed", evidence=[])
         self.gold["facts"] = []
+        self.expected = self.plan()
         self.assertIsNone(self.check()["coverage"])
         self.row["answeredUnknown"] = []
         with self.assertRaises(ValueError):
@@ -153,6 +209,13 @@ class ArchiveTest(unittest.TestCase):
             replay(ROOT, ARCHIVE, Path(__file__), output)
         with self.assertRaisesRegex(ValueError, "记录集"):
             _check_records(ARCHIVE / "baseline/complete", "0" * 64)
+        original = Path.read_bytes
+        records = ARCHIVE / "baseline/complete"
+        target = next(p for p in records.glob("*.json") if p.stem not in ("manifest", "provenance"))
+        with patch.object(Path, "read_bytes", lambda p: original(p) + (b" " if p == target else b"")):
+            with self.assertRaisesRegex(ValueError, "记录集"):
+                replay(ROOT, ARCHIVE, checker, output)
+        self.assertFalse(output.exists())
         with patch("archive_v1._environment", return_value={}), self.assertRaisesRegex(ValueError, "不可比"):
             replay(ROOT, ARCHIVE, checker, output)
         result = replay(ROOT, ARCHIVE, checker, output)
