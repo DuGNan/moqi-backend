@@ -54,6 +54,44 @@ boundary_eval.py 固定 plan.json 的 SHA-256。仓库内 JSON 统一按 LF 核�
 
 trace.py 导出的 rawOutput 和 finalOutput 关联同一产品任务。讨论另含按调用排列的 reviews 和实际通过检查的阶段文本。检查审计中已有编译请求时，仅导出题库原文的精确命中位置和来源 ID。其他路径导出冻结输入依据。整章评价报告通过其模型调用 ID 关联最终报告。缺少调用、结果或历史原文时，各字段记录自己的观测状态。score.py 可传 --trace-index <证据目录/index.json> 汇总同一运行的配对覆盖；事实归因沿用独立标注。
 
+## #235 RAG 专项离线回归
+
+在后端执行 `mvn clean verify` 生成本次 jar，再从总仓根目录运行以下 PowerShell 7 命令。需要 JDK 17 或更高版本。Python 只使用标准库。普通测试不会默认读取私有历史样本。运行全部测试需要 #233 的 archive_v1、eval_contract 和 #234 复审版 archive_checks、boundary_eval、boundary_archive，以及总仓边界专项、RAG 专项 v1 修订 3 和本地 #208-v2、#224、#225 受控归档。输出目录必须尚未创建。
+
+```powershell
+$data = 'docs/评测/RAG专项/v1'
+foreach ($line in Get-Content -LiteralPath "$data/SHA256SUMS.txt") {
+    $hash, $name = $line -split '  '
+    if ((Get-FileHash -LiteralPath (Join-Path $data $name)).Hash -ne $hash) { throw "哈希不符 $name" }
+}
+$env:MOQI_SUITE_ROOT = (Get-Location).Path
+$env:MOQI_RAG_OUTPUT = Join-Path $env:MOQI_SUITE_ROOT ".local/qa-artifacts/issue-235/$([guid]::NewGuid().ToString('N'))"
+$env:MOQI_RAG_ARCHIVE = '1'
+python -I -S -B -X utf8 -m unittest discover -s moqi-backend/scripts/novel-agent-eval -v
+if ($LASTEXITCODE) { throw 'RAG 专项复核失败，保留本次输出' }
+@'
+import os, sys
+from pathlib import Path
+sys.path.insert(0, 'moqi-backend/scripts/novel-agent-eval')
+from rag_archive import replay
+from run import write
+write(Path(os.environ['MOQI_RAG_OUTPUT']) / 'archive.json', replay(Path.cwd()))
+'@ | python -I -S -B -X utf8 -
+if ($LASTEXITCODE) { throw '历史证据导出失败' }
+```
+
+统一入口可调用 `rag_pairs.experiment(directory, jar, output)` 输出 jobs.json、ranking.json 和 pairs.json。RagProbe.java 由脚本在 QA 目录编译，使用当前包的检索类和内存候选，未连接数据库或模型。仅将 `rag_pairs.prompt_material(row["packets"][arm])` 返回的问题、章节和原文交给生成端。禁止发送带有固定段落编号的原始包、评分器或完整结果。packetCoverage 仅指离线材料包。实际请求另以 `rag_eval.measure` 计分，初次排名和可见材料使用 #207 的 sourceIds、sourceRoles 与 supports，补查不得混入初次排名。used 由评审核定为事实 ID 到原始已支持断言序号的映射。无法核实时传 None。
+
+`rag_archive.replay(root)` 分别返回历史产品、模拟向量和工具轨迹，缺少已建库及真实 Embedding 的对照保持空值。历史归档需保留原始字节与试次，不能自动替换冻结哈希。全量明细和展开的运行依赖仅留在本地 QA 目录。
+
+独立工作树可在新建的 QA 目录中组合模块。以 #233 主干的脚本目录为底，加入 #234 复审版的 `archive_checks.py`、`*boundary*.py` 和 #235 的 `*rag*.py`、`RagProbe.java`。将总仓题库、专项契约、边界专项、RAG 专项按原相对路径放到同一临时根目录。将 MOQI_SUITE_ROOT、MOQI_QA_ROOT、MOQI_BACKEND_ROOT 分别指向临时根目录、原归档根目录和本次构建的后端目录。将上述测试发现路径和导入路径改为组合后的脚本目录，导出时调用 `replay(Path(os.environ["MOQI_SUITE_ROOT"]), archive=Path(os.environ["MOQI_QA_ROOT"]))`。没有 #234 复审版时可单独生成材料，不可用旧模块替代历史验证。
+
+修订 3 的 `rag_pairs.experiment(directory, jar, output)` 用当前构建新采集。`rag_pairs.breakdown(rows, directory, rankings)` 从总仓题库目录独立加载计划，核对材料和原始排名的一致性。只有 `rag_pairs.replay_frozen(directory, jar, archive)` 用于只读复算已登记批次。它从题库读取独立固定的 frozen.json，先核对原构建、Java 探针、计划、jobs.json 和 ranking.json，再重建材料与指标，核对 pairs.json 原始摘要及重算内容。不能用当前输出回填冻结摘要。原始批次目录和原 jar 分别由环境变量 MOQI_RAG_FROZEN、MOQI_RAG_FROZEN_JAR 指定。两项都设置后重跑上述测试，检查冻结反例实际执行。重新构建的 jar 即使排名相同也只能用于新采集。
+
+历史 #225 通过 `boundary_archive.tool_profile` 绑定本批清单、题库和预算，通过 `audit_tools` 校验事件。generationRequest 现为对象，present 指消息列表存在，status 区分 missing、partial、complete。部分可读材料允许证明命中，不能据此判定缺席。#208 的 staticTurn 指登记的静态事实轮次，dynamicInheritance 单列后继章节的采纳版本承接情况。
+
+修订 3 的输出与旧两臂结构不兼容。每题仅在 ranking 保存一次初次排名指标。natural 保留自然顺序，supplemented 保留干扰、追加必要材料，complete 再过滤非必要干扰。changedFromPrevious 列出相邻两臂材料有差异的试次。无答案不计正例，冲突完整性单列。taskStatus 为 missing 表示没有真实回答成绩。历史汇总以固定分母文件校验每个探针，metricStatus 区分 observed、missing、not_applicable。已观测零分保留正分母，任务失败另列。历史来源缺失的工具命中保留 pending，只报告修订和区间重合。
+
 ## 准备隔离环境
 
 复用已存成绩前核对题库的 SHA-256。Windows 检出若把 LF 转成 CRLF，可在总仓执行 `git -c core.autocrlf=false archive --format=zip --output=<隔离目录>/suite.zip <评测文档提交> -- docs/评测/小说Agent评测用例.v1.json`，解压并让 `--suite` 指向归档中的 JSON。这样可以复用索引中的原始字节和分数。
