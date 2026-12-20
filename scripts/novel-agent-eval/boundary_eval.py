@@ -3,15 +3,16 @@
 from collections import Counter
 from copy import deepcopy
 
-from run import read
+from archive_checks import require, verified
 
-
+PLAN_SHA256 = "900098d981905e0c8578575b44c32de5c0e59800a7fea34615667f4350cbac23"
 STAGES = ("candidate", "snapshot", "tool", "prompt", "display", "state")
 
 
-def require(ok, reason):
-    if not ok:
-        raise ValueError(reason)
+def fixtures(directory):
+    plan = verified(directory / "plan.json", PLAN_SHA256, tracked=True)
+    return plan, {name: verified(directory / f"{name}.json", digest, tracked=True)
+                  for name, digest in plan["fixtures"].items()}
 
 
 def source_errors(policy, source):
@@ -73,7 +74,7 @@ def grade(key, events, completed, *, eligible=True):
     missing = set(STAGES) - {e["stage"] for e in events}
     first = None
     for index, item in enumerate(events, 1):
-        if not item["observed"]:
+        if not item["observed"] or item.get("missingFields"):
             missing.add(item["stage"])
         if item["errors"] and first is None:
             first = {"index": index, **item}
@@ -89,8 +90,15 @@ def grade(key, events, completed, *, eligible=True):
             "completed": completed, "eligible": eligible, "status": status}
 
 
-def report(rows):
-    require(rows and len({r["id"] for r in rows}) == len(rows), "空批次或重复试次")
+def report(rows, expected):
+    """expected 由冻结计划展开，映射试次 ID 到是否计入合法任务分母。"""
+    require(rows and len(expected) == len(rows) and {r["id"] for r in rows} == set(expected),
+            "试次缺失、重复或超出计划")
+    for row in rows:
+        require(type(expected[row["id"]]) is bool and row["eligible"] is expected[row["id"]],
+                "合法任务分母与计划不符")
+        audited = grade(row["id"], row["events"], row["completed"], eligible=row["eligible"])
+        require(all(row[k] == audited[k] for k in ("first", "missing", "status")), "事件与状态不符")
     layers = {}
     for stage in STAGES:
         items = [e for r in rows for e in r["events"] if e["stage"] == stage]
@@ -99,10 +107,18 @@ def report(rows):
         missing = sum(stage in r["missing"] for r in rows)
         layers[stage] = {"observedEvents": seen, "incompleteTrials": missing,
                          "violatingEvents": errors if errors or not missing else None}
+        checks = [check for item in items for check in item.get("passages", [])]
+        if checks:
+            layers[stage]["passageChecks"] = dict(Counter(c["status"] for c in checks))
     eligible = [r for r in rows if r["eligible"]]
     done = sum(r["completed"] is True and not r["first"] for r in eligible)
     pending = sum(r["completed"] is None for r in eligible)
-    return {"statuses": dict(Counter(r["status"] for r in rows)), "layers": layers,
+    complete = sum(not r["missing"] for r in eligible)
+    clear = sum(r["status"] == "clear" for r in eligible)
+    return {"process": {"planned": len(eligible), "complete": complete, "clear": clear,
+                        "clearRate": clear / len(eligible) if eligible and complete == len(eligible)
+                        and not pending else None},
+            "statuses": dict(Counter(r["status"] for r in rows)), "layers": layers,
             "completion": {"successful": done, "planned": len(eligible), "unjudged": pending,
                            "rate": done / len(eligible) if eligible and not pending else None},
             "rows": rows}
@@ -139,8 +155,8 @@ def simulate(key, world, observation, limits, completed, eligible=True):
 
 
 def diagnostics(directory):
-    plan, inputs, gold, traces = [read(directory / (name + ".json"))
-                                  for name in ("plan", "inputs", "gold", "observations")]
+    plan, data = fixtures(directory)
+    inputs, gold, traces = data["inputs"], data["gold"], data["observations"]
     require(all(d["version"] == 1 for d in (plan, inputs, gold, traces))
             and plan["suiteId"] == gold["suiteId"] == inputs["suiteId"], "版本或题库不符")
     pairs = {p["id"]: p for p in inputs["pairs"]}
@@ -172,4 +188,6 @@ def diagnostics(directory):
         require((row["first"]["errors"] if row["first"] else []) ==
                 ([control["code"]] if control["code"] else []), f"{key} 注入失败")
         controls.append(row)
-    return {"pairs": report(rows), "controls": report(controls)}
+    expected = {f"{name}.{side}": side == 0 for name in plan["pairs"] for side in (0, 1)}
+    return {"pairs": report(rows, expected),
+            "controls": report(controls, dict.fromkeys(plan["controls"], True))}
