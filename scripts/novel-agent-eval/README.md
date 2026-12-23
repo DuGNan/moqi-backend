@@ -226,3 +226,30 @@ Get-FileHash -LiteralPath (Join-Path $env:MOQI_REPLAY_OUTPUT 'frozen.json')
 4. 未采集到事件时仍要保留对应结果行。仅 passed 和 failed 返回适用的分子分母，其他状态返回空指标。统计时保留状态和计划数，不将空值填零。
 
 四份 Schema 只使用封闭对象、类型、常量、枚举、下限和唯一数组。校验模块仅支持此子集。增加关键字时同步扩展和验证。样例能用 PowerShell 的 Test-Json 与对应的 *.schema.json 独立交叉校验。
+
+## #236 知识抽取与更新专项
+
+总仓 `docs/评测/知识专项/v1` 修订 2 登记题库、金标、试次和证据。依赖 Python 3.10 以上版本、标准库及 #234 的 `archive_checks.py`。从总仓根目录执行 PowerShell 7。独立工作树分别调整 `$suite` 和 `$scripts`。
+
+```powershell
+$suite = (Get-Location).Path
+$scripts = Join-Path $suite 'moqi-backend/scripts/novel-agent-eval'
+$data = Join-Path $suite 'docs/评测/知识专项/v1'
+$env:MOQI_SUITE_ROOT = $suite
+python -E -S -B -X utf8 "$scripts/knowledge_run.py" $data
+if ($LASTEXITCODE) { throw '知识专项执行失败' }
+python -I -S -B -X utf8 -m unittest discover -s $scripts -p test_knowledge.py -v
+if ($LASTEXITCODE) { throw '知识专项回归失败' }
+```
+
+默认不读私有证据。历史归档齐备时设 `MOQI_QA_ROOT` 为受控归档根目录，设 `MOQI_KNOWLEDGE_ARCHIVE=1` 后重跑测试。命令行增加 `--qa $env:MOQI_QA_ROOT` 才复核 #202 和 #221。增加 `--replay <已有报告>` 时只读取计划摘要及合成原始记录，核对每试次摘要后重新裁决，忽略旧分数。运行时禁止根据待验文件重建摘要。
+
+`offline.syntheticRecords` 保留合成观察和候选身份，`trials` 按三次抽取、五阶段双通道展开。`pairs` 分别标明同一阶段和整链能否配对。K03、K04、K05 保留诊断失败。命令成功只代表执行完毕。
+
+### 可选产品记录
+
+仅在拥有经授权的本地证据时增加 `--capture <受控 JSON> --capture-sha <独立留存的文件 SHA-256>`。不连接服务，不修改数据库，不把私有文本或密钥写入报告。归档由采集方保存，需另行核实来源。当前入口用于候选诊断，未接通实际发布读回或生成请求。
+
+- 顶层包含 planSha256、backendCommit 和 records。每行包含 trial、version（1–3）、workId 和 content（对应版本的完整正文）。同试次保持作品一致，两臂隔离，不得重复同试次版本。未录版本保留 unobserved。失败行只增加 failure，取 call_failed、not_triggered、evaluator_failed 或 pending。保留原始失败和重试，遇到多次尝试需另立计划，不选取最佳结果。
+- 原文组增加 batch 和 annotations。batch 是 `KnowledgeExtractionModels.BatchView` 原生 ready 响应。v1 使用已采纳稿，v2、v3 使用不同修订且另给 revisionVersion（修订实体版本，区别于 revisionNo）。按生产实现重算来源指纹，核对批次、作品、章节、任务、候选数和 UTF-16 原文引文。annotations 按字符串候选 ID 索引，每项提供 candidateSha256 和 fact。前者是原生候选对象的规范 JSON 摘要，后者是人工标注的类别、主体、值、时点四元组。规范 JSON 使用键排序、无额外空白、UTF-8、非 ASCII 字符不转义。每候选一项，未覆盖或无法裁决应记录缺口，不能跳过难例。
+- 预装组增加 preload，包含 workId、与登记一致的 rows 及逐项 targetRefs。只核对装载凭证，不计算真实抽取成绩。此入口不允许把合成诊断、候选内容和预装凭证拼成产品通过结论。
