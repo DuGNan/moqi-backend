@@ -27,7 +27,7 @@ import com.dugnan.moqi.llm.LlmRole;
 /**
  * @author dgn
  * @date 2026-11-17
- * @description 生成独立的讨论回复校验请求，并只应用引用可核对的局部修订。
+ * @description 生成独立的讨论回复校验请求，按可核对的来源应用修订或回顾对话。
  */
 public final class ChapterReplyGrounding {
     public static final String POLICY_VERSION = "chapter-reply-policy-v7";
@@ -443,6 +443,32 @@ public final class ChapterReplyGrounding {
 
     private static StructuredOutputException invalid(String message) {
         return new StructuredOutputException("章节回复校验失败：" + message);
+    }
+
+    /** 同一次检查及其重试共用冻结的引用位置。 */
+    public interface Review {
+        /**
+         * 构建带有原始编号的检查请求。
+         *
+         * @param outputTokens 检查输出上限
+         * @return 检查请求
+         */
+        LlmRequest request(int outputTokens);
+
+        /**
+         * 校验检查结果并生成可展示的回复。
+         *
+         * @param raw 模型原始输出
+         * @return 通过校验的回复
+         */
+        String apply(String raw);
+
+        /**
+         * 返回本类检查在结构错误时的补充说明。
+         *
+         * @return 重试提示
+         */
+        String retryInstructions();
     }
 
     record Edit(int start, int end, String replacement) {
