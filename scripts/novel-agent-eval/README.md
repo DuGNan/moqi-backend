@@ -253,3 +253,47 @@ if ($LASTEXITCODE) { throw '知识专项回归失败' }
 - 顶层包含 planSha256、backendCommit 和 records。每行包含 trial、version（1–3）、workId 和 content（对应版本的完整正文）。同试次保持作品一致，两臂隔离，不得重复同试次版本。未录版本保留 unobserved。失败行只增加 failure，取 call_failed、not_triggered、evaluator_failed 或 pending。保留原始失败和重试，遇到多次尝试需另立计划，不选取最佳结果。
 - 原文组增加 batch 和 annotations。batch 是 `KnowledgeExtractionModels.BatchView` 原生 ready 响应。v1 使用已采纳稿，v2、v3 使用不同修订且另给 revisionVersion（修订实体版本，区别于 revisionNo）。按生产实现重算来源指纹，核对批次、作品、章节、任务、候选数和 UTF-16 原文引文。annotations 按字符串候选 ID 索引，每项提供 candidateSha256 和 fact。前者是原生候选对象的规范 JSON 摘要，后者是人工标注的类别、主体、值、时点四元组。规范 JSON 使用键排序、无额外空白、UTF-8、非 ASCII 字符不转义。每候选一项，未覆盖或无法裁决应记录缺口，不能跳过难例。
 - 预装组增加 preload，包含 workId、与登记一致的 rows 及逐项 targetRefs。只核对装载凭证，不计算真实抽取成绩。此入口不允许把合成诊断、候选内容和预装凭证拼成产品通过结论。
+
+## #237 长期记忆与跨会话状态
+
+使用 Python 3.10 以上版本和标准库。在总仓根目录运行，独立工作树分别替换总仓和后端路径。冻结材料见总仓 `docs/评测/记忆专项/v1`。依赖 #233 的 `eval_contract.py`、专项契约 v1 以及 #234 的 `archive_checks.py`、`boundary_eval.py` 和边界专项 v1。不要在执行阶段复建计划。
+
+```powershell
+$suite = (Get-Location).Path
+$scripts = Join-Path $suite 'moqi-backend/scripts/novel-agent-eval'
+$data = Join-Path $suite 'docs/评测/记忆专项/v1'
+$env:MOQI_SUITE_ROOT = $suite
+python -E -S -B -X utf8 "$scripts/memory_run.py" $data
+if ($LASTEXITCODE) { throw '记忆专项执行失败' }
+python -I -S -B -X utf8 -m unittest discover -s $scripts -p 'test_memory*.py' -v
+if ($LASTEXITCODE) { throw '记忆专项回归失败' }
+```
+
+默认仅执行离线推演。使用 --replay <已有报告> 核验计划和逐试次原始观察，忽略旧分数。持有受控历史档案时将 MOQI_QA_ROOT 指向归档根目录，设置 MOQI_MEMORY_ARCHIVE=1 后重跑测试。CLI 另加 --qa <归档根目录> 复核 #225 同会话和 #198 正文摘要及显式导入，报告只输出计数与状态。
+
+### 外部投影答复
+
+修订 2 使用 140 个预登记试次。只把 memory_run.prepare 最后返回的 material 交给答题方。不得传入事件标注、整份诊断报告、未来历史或金标。三类输入按以下方式隔离。
+
+- offline 使用已选事件的人工标注推演状态。规则一致性不代表模型读懂了自然语言。
+- --assessment <判读文件> --assessment-sha <文件摘要> 单独使用时只输出 projectionDiagnostics。没有原始证据的人工构造、重标离线记录仅可调试计分。
+- 在上述参数外同时指定 --capture <采集文件> --capture-sha <独立保管的原始文件摘要>，核验全部试次、调用与判读后输出 projectedAnswers。两个文件及摘要仅保存在受控区，不公开上传。摘要验证依赖可信的独立保管，不能认证采集方身份或自动判定引文含义。
+
+两个文件都使用 UTF-8，外层摘要按原字节计算。内部对象摘要用 memory_capture.digest。先独立封存实际采集，再由评审生成判读。不得从待评结果反建原始调用。
+
+| 文件 | 顶层字段与顺序约束 |
+|---|---|
+| 调试判读 | planSha256、records，按计划逐题登记 |
+| 独立采集 | planSha256、model、configuration（非空配置标识）、trials，按同一顺序保留 caseId 和 calls |
+| 绑定判读 | 在调试判读基础上增加 captureSha256 和 reviews。reviews 按已答复的 callId 索引 |
+
+每条 records 含 caseId、condition、runId（memory-projected-r2）、arm（projected）和 attempts。尝试登记从 1 连续递增的 attempt、state、与投影一致的 material 和按顺序的 sourceIds。来源编号 n 在归一记录中展开为 <caseId>.<n>。
+
+- answered 另含 answer。按 firstActor、firstProposal、latestState、latestObject、latestEffective、priorState、priorObject、priorEffective、prose、reference 填写。值为 [归一字符串, [完整来源 ID]] 或显式未知 null。角色用 user 或 assistant，状态用采纳、撤回、暂缓、否决，生效时间用十进制字符串。漏字段按漏答处理。
+- call_failed 可在同试次重试。pending 和 evaluator_failed 保留实际回复且不计分。not_triggered 和 not_applicable 只能登记一次 attempt、state，不附材料。空 attempts 和空 calls 表示缺测。不得省略计划行或在已裁决后用重试覆盖结果。
+- calls 与 attempts 一一对应。每次实际调用保留全批唯一 callId、attempt、retryOf（首轮 null，其后指向上次调用）、request（实际发送的完整 material）、response（原始字符串）、error（成功为 null，失败须留错误且 response 为 null）。未触发及不适用只登记 state、reason。
+- 每条 reviews 含 reviewer、callId、callSha256（整个原始调用对象）、answerSha256（归一答案对象）与 quotes（每个实答字段含显式未知各一条原回复逐字引文）。评审应确认引文、取值、引用归属和漏答，无法判断时保留 pending。单元测试中的 test_sealed_projection_and_retries 提供字段示例，测试数据不能用于验收。
+
+### 产品边界
+
+ConversationController 的章节讨论按会话取历史。ProseObjectConversationController 提供正文对象历史和重开操作，ProseConversationMemoryService 按会话压缩，SelectionAssistanceServiceImpl 使用摘要或冻结历史。旧混合来源中的助手引用须按原角色复核，产品侧继承风险另行处理。实际新开会话后旧决定的可见性、真实模型成绩和人工验收仍需独立证据。
