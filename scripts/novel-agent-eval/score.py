@@ -88,9 +88,13 @@ def aggregate(rows):
             "observedCases":len(by_case)}
 
 
-def check_isolation(a, b):
+def check_isolation(a, b, *, compare_checker=True):
     if a["namespace"] == b["namespace"] or a["arm"] == b["arm"]:
         raise ValueError("A/B must use different explicit namespaces and arm labels")
+    if compare_checker:
+        modes = {arm.get("configuration", {}).get("checkerMode", "legacy") for arm in (a, b)}
+        if len(modes) != 1 or not modes <= {"legacy", "sentence"}:
+            raise ValueError("A/B need the same supported checker mode for isolated checks")
     if a["database"] == b["database"]:
         a_works = {v["workId"] for v in a["probes"].values() if v.get("workId")}
         b_works = {v["workId"] for v in b["probes"].values() if v.get("workId")}
@@ -325,7 +329,8 @@ def main():
         for file, arm in ((args.baseline_mapping,old),(args.mapping,report)):
             if hashlib.sha256(file.read_bytes()).hexdigest() != arm["manifest"]["mappingSha256"]:
                 parser.error("arm mapping hash mismatch")
-        check_isolation(read(args.baseline_mapping),read(args.mapping))
+        check_isolation(read(args.baseline_mapping), read(args.mapping),
+                        compare_checker=any(record["route"] == "checker" for record in raw))
         compare(old,report)
     write(args.output,report)
     print(report["releaseStatus"], report["observedAttempts"])

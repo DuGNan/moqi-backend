@@ -2,6 +2,7 @@ package com.dugnan.moqi.release.mapper;
 
 import java.util.List;
 
+import org.apache.ibatis.annotations.Options;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
@@ -45,17 +46,7 @@ public interface PublishedPassageMapper {
                     AND MATCH(p.passage_text) AGAINST(#{expression} IN BOOLEAN MODE)
             """;
 
-    /**
-     * 读取指定作品在故事截点内得分最高的五段生效正文。
-     *
-     * @param workId 作品标识
-     * @param chapterNo 可见章节号上限
-     * @param termJson 用于局部相关度评分的去重词组列表
-     * @param expression 由同组词条构成的全文索引查询
-     * @param limit 候选窗口大小
-     * @return 按分数和稳定位置排序的修订原文
-     */
-    @Select("""
+    String SEARCH_HITS = """
             WITH hits AS (
                 SELECT rel.id AS releaseId, rc.work_id AS workId, rc.chapter_id AS chapterId,
                        rc.chapter_no AS chapterNo, rev.id AS revisionId, rev.revision_no AS revisionNo,
@@ -64,7 +55,8 @@ public interface PublishedPassageMapper {
                        (SELECT SUM(CHAR_LENGTH(t.term) * CHAR_LENGTH(t.term))
                         FROM JSON_TABLE(#{termJson}, '$[*]' COLUMNS(term VARCHAR(64) PATH '$')) t
                         WHERE LOCATE(t.term, p.passage_text) > 0) AS score
-            """ + VISIBLE_PASSAGES + """
+            """ + VISIBLE_PASSAGES;
+    String RANK_HITS = """
             ), copies AS (
                 SELECT hits.*, ROW_NUMBER() OVER (
                     PARTITION BY BINARY text ORDER BY chapterNo DESC, revisionId DESC, startOffset) AS copyNo
@@ -73,9 +65,38 @@ public interface PublishedPassageMapper {
             SELECT releaseId, workId, chapterId, chapterNo, revisionId, revisionNo,
                    startOffset, endOffset, text, score FROM copies WHERE copyNo = 1
             ORDER BY score DESC, chapterNo DESC, startOffset, revisionId LIMIT #{limit}
-            """)
+            """;
+
+    /**
+     * 读取指定作品在故事截点内得分最高的生效正文。
+     *
+     * @param workId 作品标识
+     * @param chapterNo 可见章节号上限
+     * @param termJson 用于局部相关度评分的去重词组列表
+     * @param expression 由同组词条构成的全文索引查询
+     * @param limit 候选窗口大小
+     * @return 按分数和稳定位置排序的修订原文
+     */
+    @Select(SEARCH_HITS + RANK_HITS)
     List<Hit> searchTop(@Param("workId") long workId, @Param("chapterNo") int chapterNo,
             @Param("termJson") String termJson, @Param("expression") String expression, @Param("limit") int limit);
+
+    /**
+     * 后续补查只在首次绑定的发布仍生效时取证。
+     *
+     * @param workId 任务所属作品
+     * @param chapterNo 可见章节上限
+     * @param releaseId 冻结的生效发布
+     * @param termJson 参与评分的去重检索词
+     * @param expression 同组检索词的全文索引表达式
+     * @param limit 检索窗口上限
+     * @return 按分数和原文位置排序的可见片段
+     */
+    @Select(SEARCH_HITS + " AND rel.id = #{releaseId} " + RANK_HITS)
+    @Options(timeout = 2)
+    List<Hit> searchFrozen(@Param("workId") long workId, @Param("chapterNo") int chapterNo,
+            @Param("releaseId") long releaseId, @Param("termJson") String termJson,
+            @Param("expression") String expression, @Param("limit") int limit);
 
     /**
      * 使用五条窗口的词法基线。

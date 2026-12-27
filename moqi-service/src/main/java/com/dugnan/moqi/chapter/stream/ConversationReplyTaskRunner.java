@@ -32,6 +32,7 @@ import com.dugnan.moqi.chapter.mapper.AiTaskMapper;
 import com.dugnan.moqi.chapter.mapper.ChapterConversationMessageMapper;
 import com.dugnan.moqi.chapter.policy.ConversationReplyPromptCompiler;
 import com.dugnan.moqi.chapter.policy.ChapterReplyGrounding;
+import com.dugnan.moqi.chapter.policy.DiscussionRecallReview;
 import com.dugnan.moqi.chapter.policy.ParagraphEvidenceReview;
 import com.dugnan.moqi.chapter.policy.ChapterDiscussionPromptV9;
 import com.dugnan.moqi.chapter.policy.ChapterDiscussionPromptV12;
@@ -52,12 +53,16 @@ import com.dugnan.moqi.context.StoryContextFocus.StoryContextFocusSource;
 import com.dugnan.moqi.context.StoryContextSnapshot;
 import com.dugnan.moqi.context.StoryContextTaskBindingException;
 import com.dugnan.moqi.context.StoryContextTaskBindingService;
+import com.dugnan.moqi.context.StoryToolJournal;
+import com.dugnan.moqi.context.StoryToolJournal.Stage;
+import com.dugnan.moqi.context.StoryToolLoop;
 import com.dugnan.moqi.llm.LlmCallContext;
 import com.dugnan.moqi.llm.LlmExecutionConfig;
 import com.dugnan.moqi.llm.LlmProvider;
 import com.dugnan.moqi.llm.LlmProviderError;
 import com.dugnan.moqi.llm.LlmProviderException;
 import com.dugnan.moqi.llm.LlmProviderFactory;
+import com.dugnan.moqi.llm.LlmProviderRuntimeConfig;
 import com.dugnan.moqi.llm.LlmMessage;
 import com.dugnan.moqi.llm.LlmOptions;
 import com.dugnan.moqi.llm.LlmRole;
@@ -87,8 +92,11 @@ public class ConversationReplyTaskRunner {
     private static final int SUMMARY_BASE_OUTPUT_TOKENS = 1536;
     private static final int SUMMARY_TOKENS_PER_MESSAGE = 64;
     private static final int MAX_REVIEW_ATTEMPTS = 2;
+    private static final int SHORT_REPLY_CODE_POINTS = 128;
+    private static final int SHORT_REVIEW_TOKENS = 4096;
     private static final String REVIEW_CHANGES = "修改";
     private static final String REVIEW_CATEGORY = "类别";
+    private static final int TOOL_EVIDENCE_RESERVE = 3072;
     private static final String THINKING_PROVIDER = "deepseek";
 
     private static final Logger LOGGER = LoggerFactory.getLogger(ConversationReplyTaskRunner.class);
@@ -113,6 +121,12 @@ public class ConversationReplyTaskRunner {
     private final StoryContextTaskBindingService contextBindingService;
     private final ChapterDiscussionFocusResolver focusResolver;
     private final ObjectMapper objectMapper;
+    private StoryToolLoop toolLoop;
+
+    @Autowired
+    void setToolLoop(StoryToolLoop toolLoop) {
+        this.toolLoop = toolLoop;
+    }
 
     /**
      * 创建完整接入上下文引擎与讨论对焦的回复任务执行器。
@@ -299,7 +313,9 @@ public class ConversationReplyTaskRunner {
                 ? ModelTaskRole.DISCUSSION_DEEP : ModelTaskRole.DISCUSSION_FAST);
         LlmProvider provider = providerFactory.create(executionConfig.runtimeConfig());
         StringBuilder response = state.response;
+        state.restored = task.getContextSnapshotId() != null;
         StoryContextSnapshot contextSnapshot = buildContext(task, input, provider, taskInput);
+        state.discussion = lookup(task, state, contextSnapshot, taskInput, executionConfig, null);
         provider = providerFactory.createObserved(
                 executionConfig,
                 LlmCallContext.builder(TASK_TYPE, "generate_reply")
@@ -308,8 +324,9 @@ public class ConversationReplyTaskRunner {
                         .aiTaskId(task.getId())
                         .conversationId(taskInput.conversationId())
                         .logicalCallId("ai-task:" + task.getId() + ":reply")
-                        .promptTemplateVersion(taskInput.policyVersion())
-                        .sourceFingerprint(contextSnapshot == null ? "legacy" : contextSnapshot.contentHash())
+                        .promptTemplateVersion(taskInput.policyVersion()
+                                + (state.discussion.fingerprint() == null ? "" : "-story-v10"))
+                        .sourceFingerprint(fingerprint(contextSnapshot, state.discussion))
                         .replyPolicy(
                                 taskInput.replyMode().name().toLowerCase(Locale.ROOT),
                                 taskInput.replyDepth().name().toLowerCase(Locale.ROOT),
@@ -323,12 +340,10 @@ public class ConversationReplyTaskRunner {
         boolean reviewRequired = ChapterReplyGrounding.required(taskInput);
         boolean delayedOutput = structured || isCurrentFactCorrection(taskInput) || reviewRequired;
         state.publishPartial = !delayedOutput;
-        LlmRequest generationRequest = contextSnapshot == null
-                ? request(input, taskInput) : request(contextSnapshot, taskInput);
-        state.generationRequest = generationRequest;
-        state.call = provider.stream(generationRequest,
-                event -> appendDelta(task, input.getConversationId(), state, event, !delayedOutput));
-        callRegistry.register(task.getId(), state.call);
+        state.generationRequest = contextSnapshot == null ? request(input, taskInput)
+                : request(contextSnapshot, taskInput, state.discussion);
+        register(task, state, provider.stream(state.generationRequest,
+                event -> appendDelta(task, input.getConversationId(), state, event, !delayedOutput)));
         LlmStreamResult streamResult = state.call.await();
         ensureCompleted(streamResult);
         ensureNotTruncated(taskInput, streamResult);
@@ -366,6 +381,73 @@ public class ConversationReplyTaskRunner {
                 task.getChapterId(), task.getId(), input.getConversationId(), messageId));
     }
 
+    private void register(AiTaskEntity task, ProviderCallState state, LlmStreamCall next) {
+        if (state.call == null) {
+            callRegistry.register(task.getId(), next);
+        } else {
+            callRegistry.replace(task.getId(), state.call, next);
+        }
+        state.call = next;
+    }
+
+    private StoryToolLoop.Result lookup(AiTaskEntity task, ProviderCallState state, StoryContextSnapshot snapshot,
+            ConversationReplyTaskInputV1 input, LlmExecutionConfig config, String draft) {
+        if (toolLoop == null || snapshot == null || input.replyMode() != ReplyMode.EXPLORE
+                || snapshot.profile() != StoryContextProfile.CHAPTER_DISCUSSION || isCurrentFactCorrection(input)
+                || ChapterDiscussionPromptV12.judgmentOrClosing(state.input.getContent())
+                || snapshot.inputBudgetTokens() - snapshot.estimatedInputTokens() < TOOL_EVIDENCE_RESERVE) {
+            return StoryToolLoop.Result.empty();
+        }
+        if (!toolLoop.enabled() && !state.restored) {
+            return StoryToolLoop.Result.empty();
+        }
+        Stage stage = draft == null ? Stage.DISCUSSION : Stage.CHECK;
+        String key = StoryToolJournal.discussion(snapshot.id(), input.messageId());
+        LlmCallContext owner = LlmCallContext.builder(TASK_TYPE, "story_lookup")
+                .workId(task.getWorkId()).chapterId(task.getChapterId()).aiTaskId(task.getId())
+                .conversationId(input.conversationId()).build();
+        StoryToolLoop.Job job = new StoryToolLoop.Job(key, stage, config, owner,
+                call -> register(task, state, call), ignored -> { },
+                () -> callRegistry.isCancellationRequested(task.getId()) || !isRunning(task));
+        String author = state.input.getContent();
+        boolean historyOnly = (draft == null || state.reviewingHistory) && ChapterDiscussionPromptV12.applies(input)
+                && ChapterDiscussionPromptV12.onlyRecallsDiscussion(author);
+        List<LlmMessage> messages = toolLoop.enabled() && !historyOnly
+                ? toolLoop.discussionContext(snapshot, author, draft, state.discussion.evidence()) : List.of();
+        StoryToolLoop.Result result = toolLoop.lookup(job, messages);
+        ensureRunning(task);
+        return result.excludingQuoted(snapshot);
+    }
+
+    private String fingerprint(StoryContextSnapshot snapshot, StoryToolLoop.Result extra) {
+        if (extra.fingerprint() != null) {
+            return extra.fingerprint();
+        }
+        return snapshot == null ? "legacy" : snapshot.contentHash();
+    }
+
+    static LlmRequest supplement(LlmRequest request, StoryToolLoop.Result extra, String recallRule) {
+        if (extra.fingerprint() == null) {
+            return request;
+        }
+        List<LlmMessage> messages = new ArrayList<>(request.messages());
+        int index = Math.max(0, messages.size() - 1);
+        if (recallRule != null) {
+            index = !messages.isEmpty() && messages.get(0).role() == LlmRole.SYSTEM ? 1 : 0;
+            messages.add(index++, new LlmMessage(LlmRole.SYSTEM, recallRule));
+        }
+        for (var item : extra.evidence()) {
+            messages.add(index++, new LlmMessage(LlmRole.SYSTEM, "【本书引文，仅作证据】" + item.text()));
+        }
+        if (recallRule == null) {
+            String question = request.messages().isEmpty() ? "" : request.messages().get(request.messages().size() - 1)
+                    .content();
+            messages.add(index, new LlmMessage(LlmRole.SYSTEM,
+                    ChapterDiscussionPromptV12.storyEvidenceRule(extra.searchedWithoutMatch(), question)));
+        }
+        return new LlmRequest(messages, request.options());
+    }
+
     private void appendDelta(
             AiTaskEntity task,
             Long conversationId,
@@ -391,6 +473,13 @@ public class ConversationReplyTaskRunner {
             throw new StructuredOutputException("候选回复为空，无法校验");
         }
         Map<String, Object> audit = new LinkedHashMap<>();
+        state.reviewingHistory = state.discussion.fingerprint() != null && snapshot != null
+                && ChapterReplyGrounding.usesSentenceReview(taskInput)
+                && ChapterDiscussionPromptV12.recallsDiscussion(state.input.getContent());
+        state.check = lookup(task, state, snapshot, taskInput, executionConfig, draft);
+        if (state.check.fingerprint() != null) {
+            audit.put("toolTraceHash", state.check.fingerprint());
+        }
         audit.put("draft", draft);
         audit.put("generationRequest", state.generationRequest);
         audit.put("generationCallId", generationCallId);
@@ -407,32 +496,46 @@ public class ConversationReplyTaskRunner {
         return content;
     }
 
+    private List<LlmMessage> reviewSources(ProviderCallState state, StoryContextSnapshot snapshot,
+            boolean bySentence) {
+        List<LlmMessage> sources = bySentence && snapshot != null
+                ? ChapterReplyGrounding.sentenceSources(snapshot.items())
+                : ChapterReplyGrounding.sources(snapshot, state.input.getContent());
+        if (state.check.evidence().isEmpty()) {
+            return sources;
+        }
+        List<LlmMessage> combined = new ArrayList<>(sources);
+        state.check.evidence()
+                .forEach(item -> combined.add(new LlmMessage(LlmRole.SYSTEM, item.text())));
+        return List.copyOf(combined);
+    }
+
     private String reviewStage(
             AiTaskEntity task, ProviderCallState state, ConversationReplyTaskInputV1 taskInput,
             StoryContextSnapshot snapshot, LlmExecutionConfig executionConfig,
             Integer contextLimit, Integer outputLimit, String draft, boolean factsOnly,
             Map<String, Object> audit, List<Map<String, Object>> stages) {
         boolean bySentence = ChapterReplyGrounding.usesSentenceReview(taskInput);
-        List<LlmMessage> sources = bySentence && snapshot != null
-                ? ChapterReplyGrounding.sentenceSources(snapshot.items())
-                : ChapterReplyGrounding.sources(snapshot, state.input.getContent());
+        List<LlmMessage> sources = state.reviewingHistory ? List.of() : reviewSources(state, snapshot, bySentence);
         int budget = outputLimit == null ? ChapterReplyGrounding.OUTPUT_TOKENS
                 : Math.min(outputLimit, ChapterReplyGrounding.OUTPUT_TOKENS);
         boolean combined = ChapterReplyGrounding.usesCombinedReview(taskInput);
         boolean evidenceReview = ChapterReplyGrounding.usesEvidenceReview(taskInput);
-        ParagraphEvidenceReview paragraphs = null;
+        ChapterReplyGrounding.Review review = null;
         if (bySentence) {
-            paragraphs = ParagraphEvidenceReview.bySentence(draft, sources, objectMapper());
+            budget = sentenceBudget(budget, taskInput.replyDepth(), executionConfig.runtimeConfig(),
+                    state.check, draft);
+            review = state.reviewingHistory
+                    ? new DiscussionRecallReview(snapshot, state.check.evidence(), state.input.getContent(),
+                            objectMapper())
+                    : ParagraphEvidenceReview.bySentence(draft, sources, objectMapper());
         } else if (ChapterReplyGrounding.usesParagraphReview(taskInput)) {
-            paragraphs = new ParagraphEvidenceReview(draft, sources, objectMapper());
+            review = new ParagraphEvidenceReview(draft, sources, objectMapper());
         }
-        LlmRequest request = paragraphs == null
+        LlmRequest request = review == null
                 ? ChapterReplyGrounding.request(sources, draft, budget, factsOnly, combined, evidenceReview)
-                : paragraphs.request(budget);
-        if (THINKING_PROVIDER.equals(executionConfig.runtimeConfig().provider())) {
-            boolean enabled = !Boolean.FALSE.equals(executionConfig.runtimeConfig().thinkingEnabled());
-            request = withReviewThinking(request, enabled);
-        }
+                : review.request(budget);
+        request = configureReviewThinking(request, executionConfig.runtimeConfig());
         String phase = combined ? "combined" : factsOnly ? "facts" : "judgement";
         List<Map<String, Object>> attempts = new ArrayList<>();
         Map<String, Object> stage = reviewStageAudit(phase, request, draft, attempts);
@@ -454,10 +557,10 @@ public class ConversationReplyTaskRunner {
                 if (factsOnly) {
                     validateFactReviewScope(raw);
                 }
-                String content = paragraphs == null
+                String content = review == null
                         ? ChapterReplyGrounding.apply(draft, raw, sources, objectMapper(), combined, evidenceReview)
-                        : paragraphs.apply(raw);
-                recordAcceptedEdits(record, paragraphs, bySentence);
+                        : review.apply(raw);
+                recordAcceptedEdits(record, review, bySentence);
                 stage.put("status", "validated");
                 stage.put("content", content);
                 saveReview(task, audit);
@@ -465,21 +568,20 @@ public class ConversationReplyTaskRunner {
                 return content;
             } catch (StructuredOutputException | ConversationReplyTruncatedException invalid) {
                 record.put("error", invalid.getMessage());
-                recordAcceptedEdits(record, paragraphs, bySentence);
+                recordAcceptedEdits(record, review, bySentence);
                 audit.put("status", "invalid");
                 saveReview(task, audit);
                 if (attempt == MAX_REVIEW_ATTEMPTS) {
                     throw invalid;
                 }
-                if (invalid instanceof ConversationReplyTruncatedException) {
-                    if (paragraphs == null || executionConfig.runtimeConfig().thinkingEnabled() != null
-                            || !Boolean.TRUE.equals(request.options().thinkingEnabled())) {
-                        throw invalid;
-                    }
-                    request = withReviewThinking(request, false);
+                if (invalid instanceof ConversationReplyTruncatedException truncated) {
+                    request = retryTruncatedReview(request, review, executionConfig.runtimeConfig(), truncated);
                 } else {
-                    String instructions = paragraphs == null
-                            ? retryInstructions(evidenceReview, combined) : paragraphs.retryInstructions();
+                    String instructions = review == null
+                            ? retryInstructions(evidenceReview, combined) : review.retryInstructions();
+                    if (!state.reviewingHistory) {
+                        instructions += "保留成立的内容，不要因为它是文学解读而删除。";
+                    }
                     request = retryReviewRequest(request, invalid.getMessage(), instructions);
                 }
             }
@@ -487,8 +589,21 @@ public class ConversationReplyTaskRunner {
         throw new IllegalStateException("章节回复校验未完成");
     }
 
-    private void recordAcceptedEdits(Map<String, Object> record, ParagraphEvidenceReview review, boolean bySentence) {
-        if (review != null) {
+    /** 仅限制已绑定补查、无需比对新增出处的普通短答。保留首轮思考和原有的截断重试。 */
+    static int sentenceBudget(int budget, ReplyDepth depth, LlmProviderRuntimeConfig model,
+            StoryToolLoop.Result check, String draft) {
+        if (depth != ReplyDepth.BALANCED || check.fingerprint() == null || !check.evidence().isEmpty()
+                || !THINKING_PROVIDER.equals(model.provider()) || model.thinkingEnabled() != null
+                || StringUtils.hasText(model.reasoningEffort())
+                || draft.codePointCount(0, draft.length()) > SHORT_REPLY_CODE_POINTS) {
+            return budget;
+        }
+        return Math.min(budget, SHORT_REVIEW_TOKENS);
+    }
+
+    private void recordAcceptedEdits(Map<String, Object> record, ChapterReplyGrounding.Review checked,
+            boolean bySentence) {
+        if (checked instanceof ParagraphEvidenceReview review) {
             record.put("acceptedParagraphs", review.acceptedParagraphs());
             if (bySentence) {
                 record.put("acceptedSentences", review.acceptedSentences());
@@ -509,9 +624,29 @@ public class ConversationReplyTaskRunner {
 
     private LlmRequest retryReviewRequest(LlmRequest request, String error, String instructions) {
         List<LlmMessage> messages = new ArrayList<>(request.messages());
-        messages.add(new LlmMessage(LlmRole.SYSTEM, "上次结果未通过程序校验：" + error + instructions
-                + "保留成立的内容，不要因为它是文学解读而删除。"));
+        messages.add(new LlmMessage(LlmRole.SYSTEM, "上次结果未通过程序校验：" + error + instructions));
         return new LlmRequest(messages, request.options());
+    }
+
+    private LlmRequest configureReviewThinking(LlmRequest request, LlmProviderRuntimeConfig config) {
+        if (!THINKING_PROVIDER.equals(config.provider())) {
+            return request;
+        }
+        return withReviewThinking(request, !Boolean.FALSE.equals(config.thinkingEnabled()));
+    }
+
+    /** 仅自动启用思考的检查可在截断后再试一次，沿用原预算。 */
+    private LlmRequest retryTruncatedReview(LlmRequest request, ChapterReplyGrounding.Review review,
+            LlmProviderRuntimeConfig config, ConversationReplyTruncatedException truncated) {
+        if (review == null || config.thinkingEnabled() != null
+                || !Boolean.TRUE.equals(request.options().thinkingEnabled())) {
+            throw truncated;
+        }
+        if (review instanceof DiscussionRecallReview) {
+            // 同时选择正文和发言时，关闭思考容易漏选或把原文当成编号。
+            return retryReviewRequest(request, truncated.getMessage(), review.retryInstructions());
+        }
+        return withReviewThinking(request, false);
     }
 
     private LlmRequest withReviewThinking(LlmRequest request, boolean enabled) {
@@ -559,16 +694,16 @@ public class ConversationReplyTaskRunner {
                         .workId(task.getWorkId()).chapterId(task.getChapterId()).aiTaskId(task.getId())
                         .conversationId(taskInput.conversationId())
                         .logicalCallId("ai-task:" + task.getId() + ":review:" + phase + ":" + attempt)
-                        .promptTemplateVersion(groundingVersion(taskInput))
-                        .sourceFingerprint(snapshot == null ? "legacy" : snapshot.contentHash()).build());
+                        .promptTemplateVersion(state.reviewingHistory ? DiscussionRecallReview.TEMPLATE_VERSION
+                                : groundingVersion(taskInput))
+                        .sourceFingerprint(fingerprint(snapshot, state.check)).build());
         StringBuilder raw = new StringBuilder();
         LlmStreamCall next = reviewer.stream(request, event -> {
             if (event instanceof LlmStreamEvent.TextDelta delta && delta.text() != null) {
                 raw.append(delta.text());
             }
         });
-        callRegistry.replace(task.getId(), state.call, next);
-        state.call = next;
+        register(task, state, next);
         LlmStreamResult review = next.await();
         ensureRunning(task);
         auditAttempt.put("raw", raw.toString());
@@ -852,18 +987,22 @@ public class ConversationReplyTaskRunner {
                 sources);
     }
 
-    private LlmRequest request(StoryContextSnapshot snapshot, ConversationReplyTaskInputV1 taskInput) {
+    static LlmRequest request(StoryContextSnapshot snapshot, ConversationReplyTaskInputV1 taskInput,
+            StoryToolLoop.Result extra) {
         List<LlmMessage> messages;
+        String recallRule = null;
         if (ChapterDiscussionPromptV12.applies(taskInput)) {
-            messages = ChapterDiscussionPromptV12.generationMessages(snapshot.items());
+            recallRule = extra.fingerprint() == null ? null
+                    : ChapterDiscussionPromptV12.recallRule(taskInput, snapshot.items());
+            messages = ChapterDiscussionPromptV12.generationMessages(snapshot.items(), recallRule != null);
         } else if (ChapterDiscussionPromptV9.applies(taskInput)) {
             messages = ChapterDiscussionPromptV9.generationMessages(snapshot.items());
         } else {
             messages = snapshot.toMessages();
         }
-        return new LlmRequest(
-                messages,
-                new LlmOptions(snapshot.outputReserveTokens(), null, List.of(), responseFormat(taskInput.replyMode())));
+        LlmOptions options = new LlmOptions(snapshot.outputReserveTokens(), null, List.of(),
+                responseFormat(taskInput.replyMode()));
+        return supplement(new LlmRequest(messages, options), extra, recallRule);
     }
 
     private LlmRequest request(ChapterConversationMessageEntity input) {
@@ -888,11 +1027,11 @@ public class ConversationReplyTaskRunner {
                         responseFormat(taskInput.replyMode())));
     }
 
-    private LlmResponseFormat responseFormat(ReplyMode mode) {
+    private static LlmResponseFormat responseFormat(ReplyMode mode) {
         return isStructuredInteraction(mode) ? LlmResponseFormat.JSON_OBJECT : LlmResponseFormat.TEXT;
     }
 
-    private boolean isStructuredInteraction(ReplyMode mode) {
+    private static boolean isStructuredInteraction(ReplyMode mode) {
         return mode == ReplyMode.COMPARE || mode == ReplyMode.CLARIFY;
     }
 
@@ -1077,6 +1216,10 @@ public class ConversationReplyTaskRunner {
 
     private static final class ProviderCallState {
         private LlmStreamCall call;
+        private boolean restored;
+        private boolean reviewingHistory;
+        private StoryToolLoop.Result discussion = StoryToolLoop.Result.empty();
+        private StoryToolLoop.Result check = StoryToolLoop.Result.empty();
         private LlmRequest generationRequest;
         private ChapterConversationMessageEntity input;
         private final StringBuilder response = new StringBuilder();

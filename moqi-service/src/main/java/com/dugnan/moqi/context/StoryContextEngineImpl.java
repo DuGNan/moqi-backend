@@ -517,10 +517,14 @@ public class StoryContextEngineImpl implements StoryContextEngine, StoryContextS
                         item.getTitle() + "：" + item.getDescription(), false,
                         proseRelevancePriority(command, 780, item.getTitle(), item.getDescription()), 220,
                         item.getVersion(), item.getGmtModified(), Category.KNOWLEDGE));
+        Integer cutoff = chapter == null ? null : chapter.getChapterNo();
+        String visibleChapter = "chapter_id IN (SELECT id FROM chapters WHERE work_id = {0} "
+                + "AND chapter_no <= {1} AND deleted = 0)";
         summaryMapper.selectList(new LambdaQueryWrapper<ChapterSummaryEntity>()
                         .eq(ChapterSummaryEntity::getWorkId, command.workId())
                         .eq(ChapterSummaryEntity::getSummaryStatus, "confirmed")
                         .eq(ChapterSummaryEntity::getDeleted, 0)
+                        .apply(cutoff != null, visibleChapter, command.workId(), cutoff)
                         .orderByDesc(ChapterSummaryEntity::getGmtModified)
                         .orderByDesc(ChapterSummaryEntity::getId)
                         .last("LIMIT " + SUMMARY_LIMIT))
@@ -531,6 +535,7 @@ public class StoryContextEngineImpl implements StoryContextEngine, StoryContextS
         eventMapper.selectList(new LambdaQueryWrapper<ChapterKeyEventEntity>()
                         .eq(ChapterKeyEventEntity::getWorkId, command.workId())
                         .eq(ChapterKeyEventEntity::getDeleted, 0)
+                        .apply(cutoff != null, visibleChapter, command.workId(), cutoff)
                         .orderByDesc(ChapterKeyEventEntity::getGmtModified)
                         .orderByDesc(ChapterKeyEventEntity::getId)
                         .last("LIMIT " + KEY_EVENT_LIMIT))

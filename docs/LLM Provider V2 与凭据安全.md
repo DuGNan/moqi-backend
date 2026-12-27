@@ -6,7 +6,7 @@
 
 ## Provider V2 契约
 
-`LlmRequest` 由有序 `LlmMessage` 和 `LlmOptions` 组成。消息角色包含 `SYSTEM`、`USER`、`ASSISTANT`、`TOOL`；当前 DeepSeek 实现不执行工具调用，收到 `TOOL` 请求会明确返回不支持能力错误。
+`LlmRequest` 包含有序消息、调用选项、可选的 `tools` 函数定义和流式总时限 `streamTimeout`。未声明函数的文本或 JSON 请求沿用原有消息格式。消息角色包含 `SYSTEM`、`USER`、`ASSISTANT` 和 `TOOL`。
 
 通用选项包括：
 
@@ -25,9 +25,15 @@ DeepSeek 当前能力声明：
 | --- | --- |
 | streaming | `true` |
 | structuredOutput | `true`，使用 JSON object |
-| toolCalling | `false`，Provider 未接入工具协议 |
+| toolCalling | DeepSeek 对话模型为 `true`，仅在显式提供工具且关闭思考的查询回合启用。向量模型为 `false` |
 | maxContextTokens | `1,000,000` |
 | maxOutputTokens | `384,000` |
+
+## 函数调用边界
+
+业务层负责选择允许的函数并校验参数。Provider 只转换协议，不执行函数。函数声明使用 `LlmTool` 的名称、说明和参数 JSON Schema。DeepSeek 返回 `finish_reason=tool_calls` 时允许正文为空，同步响应提供 `toolCalls`，流式响应按 `index` 拼接参数并在终态发出一次 `ToolCalls`。调用标识必须唯一，参数片段或查询过渡语都不进入作者回复。未完成、截断或未经声明的工具回合不能执行。
+
+多轮查询将助手函数调用与对应的 `TOOL` 结果按 `tool_call_id` 配对，再进入下一轮。缺失或重复的结果在发送前拒绝。查询会话关闭思考，避免依赖隐藏推理的持久化与回传。正式生成和检查的推理设置仍由各自的任务选项决定。普通流式写作不等待工具回合。
 
 ## 章节回复取消
 

@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -283,9 +284,119 @@ class DeepSeekLlmProviderTest {
 
         assertThat(capabilities.streaming()).isTrue();
         assertThat(capabilities.structuredOutput()).isTrue();
-        assertThat(capabilities.toolCalling()).isFalse();
+        assertThat(capabilities.toolCalling()).isTrue();
         assertThat(capabilities.maxContextTokens()).isEqualTo(1_000_000);
         assertThat(capabilities.maxOutputTokens()).isEqualTo(384_000);
+    }
+
+    @Test
+    void acceptsToolOnlyCompletionAndCorrelatesTheResultWithoutHiddenFields() throws Exception {
+        List<JsonNode> requests = new ArrayList<>();
+        start(exchange -> {
+            requests.add(OBJECT_MAPPER.readTree(exchange.getRequestBody()));
+            json(exchange, 200, requests.size() == 1 ? """
+                    {"id":"r1","model":"deepseek-flash","choices":[{"index":0,"finish_reason":"tool_calls",
+                    "message":{"role":"assistant","content":null,"reasoning_content":"不保留",
+                    "tool_calls":[{"id":"a","type":"function","function":{"name":"search","arguments":"{}"}}]}}]}
+                    """ : completion("已查到", null));
+        });
+        LlmProvider client = provider(Duration.ofSeconds(2));
+        LlmRequest first = lookup(Duration.ofSeconds(2));
+        LlmResponse response = client.generate(first);
+        assertThat(response.toolCalls()).containsExactly(new LlmToolCall("a", "search", "{}"));
+        assertThat(response.content()).isNull();
+        List<LlmMessage> history = new ArrayList<>(first.messages());
+        history.add(LlmMessage.calls(response.toolCalls()));
+        history.add(LlmMessage.result("a", "第三章提到了老家。"));
+        assertThat(client.generate(new LlmRequest(history, first.options())).content()).isEqualTo("已查到");
+        assertThat(requests.get(0).at("/tools/0/function/name").textValue()).isEqualTo("search");
+        assertThat(requests.get(1).at("/messages/1/tool_calls/0/id").textValue()).isEqualTo("a");
+        assertThat(requests.get(1).at("/messages/2/tool_call_id").textValue()).isEqualTo("a");
+        assertThat(requests.get(1).at("/messages/2/role").textValue()).isEqualTo("tool");
+        assertThat(requests.get(1).toString()).doesNotContain("不保留", "reasoning_content");
+        assertThatThrownBy(() -> client.generate(new LlmRequest(
+                List.of(LlmMessage.result("old", "无来源")), first.options())))
+                .isInstanceOf(LlmProviderException.class);
+    }
+
+    @Test
+    void assemblesInterleavedFunctionArgumentsWithoutRenderingThem() throws Exception {
+        start(exchange -> eventStream(exchange, """
+                data: {"choices":[{"delta":{"content":"准备查找"}}]}
+
+                data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","type":"function",\
+                "function":{"name":"search","arguments":"{"}},{"index":1,"id":"b","type":"function",\
+                "function":{"name":"search","arguments":"{}"}}]}}]}
+
+                data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]}}]}
+
+                data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}
+
+                data: {"choices":[],"usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10}}
+
+                data: [DONE]
+
+                """));
+        List<LlmStreamEvent> emitted = new ArrayList<>();
+        LlmStreamResult result = provider(Duration.ofSeconds(2)).stream(lookup(Duration.ofSeconds(5)), emitted::add)
+                .await();
+        assertThat(result.status()).isEqualTo(LlmStreamStatus.COMPLETED);
+        assertThat(result.metadata().totalTokens()).isEqualTo(10);
+        assertThat(emitted).noneMatch(LlmStreamEvent.TextDelta.class::isInstance);
+        assertThat(emitted).containsOnlyOnce(new LlmStreamEvent.ToolCalls(
+                List.of(new LlmToolCall("a", "search", "{}"), new LlmToolCall("b", "search", "{}"))));
+    }
+
+    @Test
+    void preservesOrdinaryTextWhenTheModelDeclinesTheTools() throws Exception {
+        start(exchange -> eventStream(exchange, """
+                data: {"choices":[{"delta":{"content":"无需"}}]}
+
+                data: {"choices":[{"delta":{"content":"补查"},"finish_reason":"stop"}]}
+
+                data: [DONE]
+
+                """));
+        var events = new ArrayList<LlmStreamEvent>();
+        var result = provider(Duration.ofSeconds(2)).stream(lookup(Duration.ofSeconds(3)), events::add).await();
+        assertThat(result.status()).isEqualTo(LlmStreamStatus.COMPLETED);
+        assertThat(events).containsOnlyOnce(new LlmStreamEvent.TextDelta("无需补查"));
+        assertThat(events).noneMatch(LlmStreamEvent.ToolCalls.class::isInstance);
+    }
+
+    @Test
+    void rejectsIncompleteToolCallsAndUnrequestedFunctions() throws Exception {
+        start(exchange -> eventStream(exchange, """
+                data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","type":"function",\
+                "function":{"name":"search","arguments":"{"}}]},"finish_reason":"length"}]}
+
+                data: [DONE]
+
+                """));
+        LlmProvider client = provider(Duration.ofSeconds(2));
+        List<LlmStreamEvent> emitted = new ArrayList<>();
+        LlmRequest request = lookup(Duration.ofSeconds(3));
+        assertThat(client.stream(request, emitted::add).await().error()).isEqualTo(LlmProviderError.INVALID_RESPONSE);
+        assertThat(emitted).noneMatch(LlmStreamEvent.ToolCalls.class::isInstance);
+        assertThatThrownBy(() -> new DeepSeekToolProtocol().finish(false, "tool_calls"))
+                .isInstanceOf(LlmProviderException.class);
+    }
+
+    @Test
+    void limitsTheWholeToolRoundIncludingTimeToFirstByte() throws Exception {
+        start(exchange -> {
+            Thread.sleep(500);
+            eventStream(exchange, "data: [DONE]\n\n");
+        });
+        LlmStreamResult result = provider(Duration.ofSeconds(2))
+                .stream(lookup(Duration.ofMillis(75)), ignored -> { }).await();
+        assertThat(result.error()).isEqualTo(LlmProviderError.TIMEOUT);
+    }
+
+    private LlmRequest lookup(Duration timeout) {
+        return new LlmRequest(List.of(new LlmMessage(LlmRole.USER, "查证出处")),
+                new LlmOptions(128, null, List.of(), LlmResponseFormat.TEXT, false),
+                List.of(new LlmTool("search", "查询生效原文", Map.of("type", "object"))), timeout);
     }
 
     /**

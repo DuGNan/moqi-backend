@@ -3,6 +3,7 @@ package com.dugnan.moqi.release.mapper;
 import java.util.List;
 
 import org.apache.ibatis.annotations.Insert;
+import org.apache.ibatis.annotations.Options;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
@@ -51,6 +52,13 @@ public interface PublishedPassageEmbeddingMapper {
     int countMissing(@Param("workId") long workId, @Param("chapterNo") int chapterNo,
             @Param("modelKey") String modelKey);
 
+    String VECTORS = """
+            SELECT rel.id AS releaseId, w.id AS workId, ch.id AS chapterId, rc.chapter_no AS chapterNo,
+                   rev.id AS revisionId, rev.revision_no AS revisionNo, p.start_offset AS startOffset,
+                   p.start_offset + CHAR_LENGTH(p.passage_text) AS endOffset, p.passage_text AS text,
+                   e.dimensions, e.vector_f16 AS vector
+            """ + PASSAGES + " JOIN " + MATCH_MODEL + PublishedPassageMapper.VISIBLE_CHAPTERS;
+
     /**
      * 读取属于同一生效修订和模型的所有向量。
      *
@@ -59,14 +67,23 @@ public interface PublishedPassageEmbeddingMapper {
      * @param modelKey 向量模型标识
      * @return 可见的段落向量及出处
      */
-    @Select("""
-            SELECT rel.id AS releaseId, w.id AS workId, ch.id AS chapterId, rc.chapter_no AS chapterNo,
-                   rev.id AS revisionId, rev.revision_no AS revisionNo, p.start_offset AS startOffset,
-                   p.start_offset + CHAR_LENGTH(p.passage_text) AS endOffset, p.passage_text AS text,
-                   e.dimensions, e.vector_f16 AS vector
-            """ + PASSAGES + " JOIN " + MATCH_MODEL + PublishedPassageMapper.VISIBLE_CHAPTERS)
+    @Select(VECTORS)
     List<VectorRow> selectVisibleEmbeddings(@Param("workId") long workId, @Param("chapterNo") int chapterNo,
             @Param("modelKey") String modelKey);
+
+    /**
+     * 只读已建索引，多取一行用于判断是否超过补查预算。
+     *
+     * @param workId 任务所属作品
+     * @param chapterNo 可见章节上限
+     * @param releaseId 冻结的生效发布
+     * @param modelKey 已配置的向量模型
+     * @return 范围内的已有向量与正文出处
+     */
+    @Select(VECTORS + " AND rel.id = #{releaseId} ORDER BY rc.chapter_no, rev.id, p.start_offset LIMIT 4097")
+    @Options(timeout = 2)
+    List<VectorRow> frozenVectors(@Param("workId") long workId, @Param("chapterNo") int chapterNo,
+            @Param("releaseId") long releaseId, @Param("modelKey") String modelKey);
 
     /**
      * 在原文与哈希仍匹配时幂等写入整批向量。

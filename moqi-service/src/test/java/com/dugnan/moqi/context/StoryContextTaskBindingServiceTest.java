@@ -30,6 +30,8 @@ class StoryContextTaskBindingServiceTest {
     private StoryContextEngine contextEngine;
     @Mock
     private AiTaskMapper taskMapper;
+    @Mock
+    private StoryToolJournal journal;
 
     @Test
     void buildsSnapshotAndAdvancesTaskVersion() {
@@ -39,13 +41,20 @@ class StoryContextTaskBindingServiceTest {
         when(taskMapper.update(any(), any())).thenReturn(1);
         AiTaskEntity task = task();
 
-        StoryContextSnapshot result = new StoryContextTaskBindingService(contextEngine, taskMapper)
-                .buildAndAttach(org.mockito.Mockito.mock(StoryContextBuildCommand.class), task);
+        task.setWorkId(3L);
+        task.setChapterId(4L);
+        StoryContextBuildCommand command = mock(StoryContextBuildCommand.class);
+        when(command.profile()).thenReturn(StoryContextProfile.CHAPTER_DISCUSSION);
+        when(command.currentMessageId()).thenReturn(17L);
+        when(snapshot.contentHash()).thenReturn("original");
+        StoryContextSnapshot result = new StoryContextTaskBindingService(contextEngine, taskMapper, journal)
+                .buildAndAttach(command, task);
 
         assertThat(result).isSameAs(snapshot);
         assertThat(task.getContextSnapshotId()).isEqualTo(88L);
         assertThat(task.getVersion()).isEqualTo(2);
         verify(taskMapper).update(any(), any(UpdateWrapper.class));
+        verify(journal).bind(StoryToolJournal.discussion(88L, 17L), 3L, 4L, 12L, "original");
     }
 
     @Test
@@ -55,9 +64,10 @@ class StoryContextTaskBindingServiceTest {
         when(contextEngine.build(any(StoryContextBuildCommand.class))).thenReturn(snapshot);
         when(taskMapper.update(any(), any())).thenReturn(0);
 
-        assertThatThrownBy(() -> new StoryContextTaskBindingService(contextEngine, taskMapper)
+        assertThatThrownBy(() -> new StoryContextTaskBindingService(contextEngine, taskMapper, journal)
                 .buildAndAttach(org.mockito.Mockito.mock(StoryContextBuildCommand.class), task()))
                 .isInstanceOf(StoryContextTaskBindingException.class);
+        org.mockito.Mockito.verifyNoInteractions(journal);
     }
 
     @Test
@@ -70,12 +80,13 @@ class StoryContextTaskBindingServiceTest {
         AiTaskEntity task = task();
         task.setContextSnapshotId(77L);
 
-        StoryContextSnapshot result = new StoryContextTaskBindingService(engineWithQuery, taskMapper)
+        StoryContextSnapshot result = new StoryContextTaskBindingService(engineWithQuery, taskMapper, journal)
                 .buildAndAttach(mock(StoryContextBuildCommand.class), task);
 
         assertThat(result).isSameAs(snapshot);
         verify(engineWithQuery, never()).build(any());
         verify(taskMapper, never()).update(any(), any());
+        org.mockito.Mockito.verifyNoInteractions(journal);
     }
 
     private AiTaskEntity task() {

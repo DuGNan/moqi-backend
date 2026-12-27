@@ -47,6 +47,7 @@ import org.springframework.web.reactive.function.client.WebClientResponseExcepti
 
 import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 
 /**
  * @author dgn
@@ -70,7 +71,7 @@ public class DeepSeekLlmProvider implements LlmProvider {
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper()
             .disable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
     private static final LlmProviderCapabilities CAPABILITIES =
-            new LlmProviderCapabilities(true, true, false, MAX_CONTEXT_TOKENS, MAX_OUTPUT_TOKENS);
+            new LlmProviderCapabilities(true, true, true, MAX_CONTEXT_TOKENS, MAX_OUTPUT_TOKENS);
 
     private final RestClient restClient;
     private final WebClient webClient;
@@ -145,6 +146,12 @@ public class DeepSeekLlmProvider implements LlmProvider {
             ChatCompletion.Choice choice = body.choices().get(0);
             LlmResponseMetadata responseMetadata = metadata(body.id(), body.model(),
                     choice == null ? null : choice.finishReason(), body.usage(), reasoningTokens(raw));
+            DeepSeekToolProtocol protocol = new DeepSeekToolProtocol();
+            protocol.accept(raw.path("choices").path(0).path("message").path("tool_calls"), false);
+            List<LlmToolCall> calls = protocol.finish(!request.tools().isEmpty(), responseMetadata.finishReason());
+            if (!calls.isEmpty()) {
+                return new LlmResponse(null, null, responseMetadata, calls);
+            }
             if (choice == null || choice.message() == null
                     || !StringUtils.hasText(choice.message().content())) {
                 logInvalidStructuredResponse("empty_content", null);
@@ -171,9 +178,10 @@ public class DeepSeekLlmProvider implements LlmProvider {
             throw new IllegalArgumentException("流式事件消费者不能为空");
         }
         try {
-            DeepSeekStreamCall call = new DeepSeekStreamCall(consumer);
+            DeepSeekStreamCall call = new DeepSeekStreamCall(consumer, !request.tools().isEmpty());
             Disposable disposable = streamChunks(request)
-                    .subscribe(call::onChunk, call::onError, call::onComplete);
+                    .doOnNext(call::onChunk)
+                    .subscribe(ignored -> { }, call::onError, call::onComplete);
             call.bind(disposable);
             return call;
         } catch (RuntimeException exception) {
@@ -183,7 +191,7 @@ public class DeepSeekLlmProvider implements LlmProvider {
 
     @Override
     public LlmProviderCapabilities capabilities() {
-        return CAPABILITIES;
+        return embedding ? new LlmProviderCapabilities(false, false, false, null, null) : CAPABILITIES;
     }
 
     @Override
@@ -322,9 +330,6 @@ public class DeepSeekLlmProvider implements LlmProvider {
         }
         List<ChatCompletionMessage> messages = new ArrayList<>();
         for (LlmMessage message : request.messages()) {
-            if (message.role() == LlmRole.TOOL) {
-                throw new LlmProviderException(LlmProviderError.UNSUPPORTED_CAPABILITY);
-            }
             messages.add(new ChatCompletionMessage(message.content(), role(message.role())));
         }
         LlmOptions options = request.options();
@@ -351,6 +356,15 @@ public class DeepSeekLlmProvider implements LlmProvider {
         if (thinking == null) {
             thinking = defaultThinking;
         }
+        boolean toolMessages = request.messages().stream()
+                .anyMatch(message -> message.role() == LlmRole.TOOL || !message.toolCalls().isEmpty());
+        if (toolMessages || !request.tools().isEmpty()) {
+            // 补查使用独立的非思考会话，不留存或伪造供应商要求回传的隐藏推理。
+            if (embedding || Boolean.TRUE.equals(thinking)) {
+                throw new LlmProviderException(LlmProviderError.UNSUPPORTED_CAPABILITY);
+            }
+            DeepSeekToolProtocol.write(body, request);
+        }
         if (Boolean.TRUE.equals(thinking) && StringUtils.hasText(reasoningEffort)) {
             body.put("reasoning_effort", reasoningEffort);
         }
@@ -363,7 +377,7 @@ public class DeepSeekLlmProvider implements LlmProvider {
     }
 
     private Flux<StreamChunk> streamChunks(LlmRequest request) {
-        return webClient.post()
+        Flux<StreamChunk> chunks = webClient.post()
                 .uri(CHAT_COMPLETIONS_PATH)
                 .bodyValue(apiRequestBody(request, true))
                 .retrieve()
@@ -371,18 +385,26 @@ public class DeepSeekLlmProvider implements LlmProvider {
                 .takeUntil(SSE_DONE::equals)
                 .filter(content -> !SSE_DONE.equals(content))
                 .map(this::parseStreamChunk);
+        if (request.streamTimeout() == null) {
+            return chunks;
+        }
+        // 限制整轮耗时，持续到达的碎片也不能延长查询时限。
+        return chunks.takeUntilOther(Mono.delay(request.streamTimeout())
+                .flatMap(ignored -> Mono.error(new LlmProviderException(LlmProviderError.TIMEOUT))));
     }
 
     private StreamChunk parseStreamChunk(String content) {
         try {
             JsonNode raw = OBJECT_MAPPER.readTree(content);
-            return new StreamChunk(OBJECT_MAPPER.treeToValue(raw, ChatCompletionChunk.class), reasoningTokens(raw));
+            JsonNode calls = raw.path("choices").path(0).path("delta").path("tool_calls");
+            return new StreamChunk(OBJECT_MAPPER.treeToValue(raw, ChatCompletionChunk.class),
+                    reasoningTokens(raw), calls);
         } catch (JsonProcessingException exception) {
             throw new LlmProviderException(LlmProviderError.INVALID_RESPONSE);
         }
     }
 
-    private record StreamChunk(ChatCompletionChunk content, Integer reasoningTokens) { }
+    private record StreamChunk(ChatCompletionChunk content, Integer reasoningTokens, JsonNode calls) { }
 
     private static Integer reasoningTokens(JsonNode raw) {
         JsonNode tokens = raw.path("usage").path("completion_tokens_details").path("reasoning_tokens");
@@ -510,6 +532,9 @@ public class DeepSeekLlmProvider implements LlmProvider {
         private final AtomicReference<LlmResponseMetadata> finalMetadata = new AtomicReference<>();
         private final AtomicReference<LlmProviderError> error = new AtomicReference<>();
         private final AtomicBoolean hasText = new AtomicBoolean(false);
+        private final DeepSeekToolProtocol protocol = new DeepSeekToolProtocol();
+        private final boolean toolsEnabled;
+        private final StringBuilder pendingText = new StringBuilder();
 
         private String requestId;
         private String responseModel;
@@ -517,8 +542,9 @@ public class DeepSeekLlmProvider implements LlmProvider {
         private Usage usage;
         private Integer reasoningTokens;
 
-        private DeepSeekStreamCall(Consumer<LlmStreamEvent> consumer) {
+        private DeepSeekStreamCall(Consumer<LlmStreamEvent> consumer, boolean toolsEnabled) {
             this.consumer = consumer;
+            this.toolsEnabled = toolsEnabled;
         }
 
         private void bind(Disposable subscription) {
@@ -534,6 +560,7 @@ public class DeepSeekLlmProvider implements LlmProvider {
                 return;
             }
             requestId = chunk.id();
+            protocol.accept(event.calls(), true);
             responseModel = chunk.model();
             if (chunk.usage() != null) {
                 usage = chunk.usage();
@@ -547,7 +574,12 @@ public class DeepSeekLlmProvider implements LlmProvider {
                     }
                     if (choice.delta() != null && StringUtils.hasText(choice.delta().content())) {
                         hasText.set(true);
-                        consumer.accept(new LlmStreamEvent.TextDelta(choice.delta().content()));
+                        // 只有工具回合需要等 finish_reason，避免把发起查询前的过渡语展示成正式答复。
+                        if (toolsEnabled) {
+                            pendingText.append(choice.delta().content());
+                        } else {
+                            consumer.accept(new LlmStreamEvent.TextDelta(choice.delta().content()));
+                        }
                     }
                 }
             }
@@ -567,7 +599,14 @@ public class DeepSeekLlmProvider implements LlmProvider {
         }
 
         private void onComplete() {
-            if (!hasText.get()) {
+            List<LlmToolCall> calls;
+            try {
+                calls = protocol.finish(toolsEnabled, currentMetadata().finishReason());
+            } catch (LlmProviderException exception) {
+                onError(exception);
+                return;
+            }
+            if (!hasText.get() && calls.isEmpty()) {
                 onError(new LlmProviderException(LlmProviderError.INVALID_RESPONSE));
                 return;
             }
@@ -577,6 +616,11 @@ public class DeepSeekLlmProvider implements LlmProvider {
             LlmResponseMetadata current = currentMetadata();
             finalMetadata.set(current);
             try {
+                if (!calls.isEmpty()) {
+                    consumer.accept(new LlmStreamEvent.ToolCalls(calls));
+                } else if (!pendingText.isEmpty()) {
+                    consumer.accept(new LlmStreamEvent.TextDelta(pendingText.toString()));
+                }
                 consumer.accept(new LlmStreamEvent.Completed(current));
             } finally {
                 completion.countDown();

@@ -8,14 +8,17 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
 
 import com.dugnan.moqi.config.service.UserConfigService;
+import com.dugnan.moqi.llm.LlmCallContext;
 import com.dugnan.moqi.llm.LlmEmbeddingRequest;
 import com.dugnan.moqi.llm.LlmEmbeddingResponse;
 import com.dugnan.moqi.llm.LlmExecutionConfig;
@@ -28,6 +31,7 @@ import com.dugnan.moqi.llm.LlmProviderRuntimeConfig;
 import com.dugnan.moqi.release.mapper.PublishedPassageEmbeddingMapper;
 import com.dugnan.moqi.release.mapper.PublishedPassageEmbeddingMapper.Missing;
 import com.dugnan.moqi.release.mapper.PublishedPassageEmbeddingMapper.VectorRow;
+import com.dugnan.moqi.release.mapper.StoryToolMapper.Scope;
 
 /**
  * @author dgn
@@ -88,6 +92,33 @@ class MysqlSemanticPassageIndexTest {
         when(provider.embed(any())).thenThrow(new LlmProviderException(LlmProviderError.TIMEOUT));
         assertThat(index.search(1, 5, "节日").summary().status()).isEqualTo("degraded");
         verifyNoInteractions(mapper);
+    }
+
+    @Test
+    void toolLookupNeverBackfillsOrSchedulesWorkEvenWhenTheIndexIsEmpty() {
+        var config = config("a");
+        when(configs.findAvailableEmbeddingConfig()).thenReturn(Optional.of(config));
+        var scope = new Scope(1, 52, 4, 5);
+        var timeout = Duration.ofSeconds(1);
+        var context = LlmCallContext.builder("conversation_reply", "embed_query").aiTaskId(9L).build();
+        var row = new VectorRow(4, 1, 5, 5, 22, 1, 0, 2, "扫墓", 2,
+                Float16VectorCodec.encodeNormalized(new float[]{1, 0}));
+        when(mapper.frozenVectors(1, 5, 4, "provider:a")).thenReturn(List.of()).thenReturn(List.of(row));
+        assertThat(index.searchExisting(scope, "节日", context, timeout).active()).isFalse();
+        verifyNoInteractions(providers);
+        when(providers.createObserved(config, context)).thenReturn(provider);
+        var request = new LlmEmbeddingRequest(List.of("节日"), null, timeout);
+        when(provider.embed(request)).thenReturn(new LlmEmbeddingResponse(List.of(new float[]{1, 0}), 2, null));
+        var found = index.searchExisting(scope, "节日", context, timeout);
+        assertThat(found.candidates()).hasSize(1);
+        assertThat(found.summary().indexedNow()).isZero();
+        when(provider.embed(request)).thenReturn(new LlmEmbeddingResponse(List.of(new float[]{0, 0}), 2, null));
+        assertThat(index.searchExisting(scope, "节日", context, timeout).summary().status()).isEqualTo("degraded");
+        when(mapper.frozenVectors(1, 5, 4, "provider:a"))
+                .thenThrow(new org.springframework.dao.QueryTimeoutException("read timeout"));
+        assertThat(index.searchExisting(scope, "节日", context, timeout).summary().status()).isEqualTo("degraded");
+        verify(mapper, times(4)).frozenVectors(1, 5, 4, "provider:a");
+        verifyNoMoreInteractions(mapper);
     }
 
     private LlmExecutionConfig config(String model) {

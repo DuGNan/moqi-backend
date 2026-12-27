@@ -1,6 +1,7 @@
 package com.dugnan.moqi.context;
 
 import java.text.Normalizer;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -21,9 +22,11 @@ import com.dugnan.moqi.context.PublishedPassageRecall.Continuity;
 import com.dugnan.moqi.context.PublishedPassageRecall.Cue;
 import com.dugnan.moqi.context.PublishedPassageRecall.Match;
 import com.dugnan.moqi.context.PublishedPassageRecall.Passage;
+import com.dugnan.moqi.llm.LlmCallContext;
 import com.dugnan.moqi.release.mapper.PublishedPassageMapper;
 import com.dugnan.moqi.release.mapper.PublishedPassageMapper.Anchor;
 import com.dugnan.moqi.release.mapper.PublishedPassageMapper.Hit;
+import com.dugnan.moqi.release.mapper.StoryToolMapper.Scope;
 
 /**
  * @author dgn
@@ -72,6 +75,24 @@ public class PublishedPassageRetriever {
 
     public PublishedPassageRecall retrieve(long workId, int chapterNo, String input) {
         return retrieve(workId, chapterNo, input, List.of(), null, false);
+    }
+
+    /** 复用词组和重排策略。工具查询必须携带原始发布，不能触发任何前台或后台索引补建。 */
+    public List<Passage> lookup(Scope scope, String query, LlmCallContext context, Duration timeout) {
+        List<String> words = terms(query);
+        List<Passage> lexical = new ArrayList<>();
+        if (!words.isEmpty()) {
+            List<Hit> hits = mapper.searchFrozen(scope.workId(), scope.maxChapterNo(), scope.releaseId(),
+                    json(words), expression(words), CANDIDATE_POOL_LIMIT);
+            for (Hit hit : hits) {
+                lexical.add(passage(lexical.size() + 1, hit.score(), hit));
+            }
+        }
+        var semantic = semanticIndex.searchExisting(scope, query, context, timeout);
+        if (semantic.active() && Long.valueOf(scope.releaseId()).equals(semantic.releaseId())) {
+            return new PassageRankFusion().rank(lexical, semantic.candidates(), List.of());
+        }
+        return lexical.stream().limit(TOP_LIMIT).toList();
     }
 
     public PublishedPassageRecall retrieveForGeneration(long workId, int chapterNo, String input,

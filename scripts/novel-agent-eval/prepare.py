@@ -17,8 +17,8 @@ def literal(value):
 
 class FixtureDatabase:
     def __init__(self,args):
-        if not re.fullmatch(r"moqi_(?:issue_207|qa_207)(?:_[a-z0-9_]+)?", args.database):
-            raise ValueError("requires a dedicated moqi_issue_207 or moqi_qa_207 database")
+        if not re.fullmatch(r"moqi_(?:(?:issue_207|qa_207)(?:_[a-z0-9_]+)?|qa_225_[0-9a-f]{7,40})", args.database):
+            raise ValueError("requires a dedicated moqi_issue_207, moqi_qa_207 or moqi_qa_225_<commit> database")
         self.command = [args.mysql]
         if args.mysql_login_path:
             self.command.append("--login-path="+args.mysql_login_path)
@@ -42,7 +42,14 @@ class FixtureDatabase:
     def world(self,title,sources,targets,reserved):
         existing = self.query("SELECT id FROM works WHERE deleted=0 AND title="+literal(title))
         if existing:
-            return int(existing)
+            work = int(existing)
+            current = self.query("SELECT COUNT(*) FROM works w JOIN story_releases r "
+                                 "ON r.id=w.current_story_release_id AND r.work_id=w.id "
+                                 f"WHERE w.id={work} AND w.deleted=0 AND r.deleted=0 "
+                                 "AND r.current_marker=1 AND r.release_status='current'")
+            if current != "1":
+                raise ValueError("fixture has no current release, prepare a new namespace")
+            return work
         grouped = defaultdict(list)
         for src in sources:
             if src["chapter"] not in reserved:
@@ -50,7 +57,7 @@ class FixtureDatabase:
         statements = ["START TRANSACTION","INSERT INTO works(title) VALUES("+literal(title)+")",
                       "SET @w=LAST_INSERT_ID()",
                       "INSERT INTO story_releases(work_id,release_no,release_status,current_marker,release_hash,"
-                      "idempotency_key,confirmed_by,confirmed_at) VALUES(@w,1,'published',1,SHA2(CONCAT('fixture-',@w),256),"
+                      "idempotency_key,confirmed_by,confirmed_at) VALUES(@w,1,'current',1,SHA2(CONCAT('fixture-',@w),256),"
                       "'baseline','qa207',NOW())","SET @rel=LAST_INSERT_ID()",
                       "UPDATE works SET current_story_release_id=@rel WHERE id=@w"]
         for n in sorted(set(grouped)|set(targets)):
@@ -181,7 +188,11 @@ def run(args):
     identity = {"namespace":args.namespace,"arm":args.arm,"database":args.database,"apiBase":args.api_base,
                 "suiteSha256":suite_hash}
     mapping = read(mapping_file) if mapping_file.exists() else {"schemaVersion":1,**identity,"probes":{},
-               "configuration":{"codeSha":args.code_sha,"fixtureVersion":"v1"}}
+               "configuration":{"codeSha":args.code_sha,"fixtureVersion":"v1-current-release"}}
+    if not mapping_file.exists() and args.checker_mode == "sentence":
+        mapping["configuration"]["checkerMode"] = args.checker_mode
+    if mapping.get("configuration", {}).get("checkerMode", "legacy") != args.checker_mode:
+        raise ValueError("checker mode differs from frozen fixture mapping")
     if any(mapping.get(k)!=v for k,v in identity.items() if k!="suiteSha256") or mapping.get("suiteSha256",suite_hash)!=suite_hash:
         raise ValueError("mapping belongs to a different frozen suite, run or environment")
     previous_sha = mapping.get("configuration",{}).get("codeSha",mapping.get("head"))
@@ -287,6 +298,8 @@ def main():
     parser.add_argument("--mysql-port",type=int,default=3306)
     parser.add_argument("--mysql-login-path")
     parser.add_argument("--cases")
+    parser.add_argument("--checker-mode", choices=("legacy", "sentence"), default="legacy",
+                        help="freeze the product checker for fixed-source probes, without tool access")
     parser.add_argument("--mode",choices=("small","baseline","full"),default="baseline")
     parser.add_argument("--repeat",type=int)
     parser.add_argument("--target-words",type=int,default=1200)

@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.UnaryOperator;
 
 import com.dugnan.moqi.chapter.policy.ChapterReplyGrounding;
 import com.dugnan.moqi.config.service.UserConfigService;
@@ -44,6 +45,10 @@ import org.springframework.jdbc.core.JdbcTemplate;
  * @description 在隔离数据库中单独运行真实产品的编号证据检查，保留校验前后文本和调用标识。
  */
 public class NovelAgentChecker {
+
+    protected record Review(String template, LlmRequest request, UnaryOperator<String> revise) {
+    }
+
     @Configuration(proxyBeanMethods = false)
     @EnableAutoConfiguration
     @MapperScan({"com.dugnan.moqi.config.mapper", "com.dugnan.moqi.credential.mapper",
@@ -54,11 +59,18 @@ public class NovelAgentChecker {
     }
 
     public static void main(String[] args) throws Exception {
+        new NovelAgentChecker().run(args, "legacy");
+    }
+
+    protected final void run(String[] args, String mode) throws Exception {
         ObjectMapper mapper = new ObjectMapper();
         JsonNode input = mapper.readTree(Path.of(args[0]).toFile());
+        if (!mode.equals(input.path("checkerMode").asText("legacy"))) {
+            throw new IllegalArgumentException("checker mode mismatch");
+        }
         Map<String, Object> output = new LinkedHashMap<>();
         output.put("mode", "isolated_product_checker");
-        output.put("template", "chapter-reply-grounding-v3");
+        output.put("checkerMode", mode);
         try (ConfigurableApplicationContext ctx = new SpringApplicationBuilder(DiagnosticConfig.class)
                 .web(WebApplicationType.NONE).bannerMode(Banner.Mode.OFF)
                 .run("--spring.flyway.enabled=false", "--spring.sql.init.mode=never")) {
@@ -89,7 +101,13 @@ public class NovelAgentChecker {
         Files.writeString(Path.of(args[1]), mapper.writeValueAsString(output), StandardCharsets.UTF_8);
     }
 
-    private static void execute(ConfigurableApplicationContext ctx, LlmExecutionConfig config, JsonNode input,
+    protected Review compile(String draft, List<LlmMessage> sources, int budget, ObjectMapper mapper) {
+        return new Review("chapter-reply-grounding-v3",
+                ChapterReplyGrounding.request(sources, draft, budget, false, true),
+                raw -> ChapterReplyGrounding.apply(draft, raw, sources, mapper, true));
+    }
+
+    private void execute(ConfigurableApplicationContext ctx, LlmExecutionConfig config, JsonNode input,
             ObjectMapper mapper, Map<String, Object> output) throws Exception {
         List<LlmMessage> sources = new ArrayList<>();
         for (JsonNode source : input.path("sources")) {
@@ -97,14 +115,17 @@ public class NovelAgentChecker {
         }
         String draft = input.path("candidate").asText();
         int budget = Math.min(input.path("outputTokens").asInt(), ChapterReplyGrounding.OUTPUT_TOKENS);
-        LlmRequest compiled = ChapterReplyGrounding.request(sources, draft, budget, false, true);
+        Review review = compile(draft, sources, budget, mapper);
+        LlmRequest compiled = review.request();
+        output.put("template", review.template());
         LlmOptions options = compiled.options();
         LlmRequest request = new LlmRequest(compiled.messages(), new LlmOptions(options.maxOutputTokens(),
                 options.temperature(), options.stopSequences(), options.responseFormat(),
                 !Boolean.FALSE.equals(config.runtimeConfig().thinkingEnabled())));
+        output.put("request", request);
         LlmProvider provider = ctx.getBean(LlmProviderFactory.class).createObserved(config,
                 LlmCallContext.builder("novel_agent_eval", "review_reply")
-                        .logicalCallId(input.path("key").asText()).promptTemplateVersion("chapter-reply-grounding-v3")
+                        .logicalCallId(input.path("key").asText()).promptTemplateVersion(review.template())
                         .build());
         StringBuilder raw = new StringBuilder();
         LlmStreamResult response = provider.stream(request, event -> {
@@ -126,7 +147,7 @@ public class NovelAgentChecker {
             output.put("status", "evaluator_failed");
             return;
         }
-        output.put("displayed", ChapterReplyGrounding.apply(draft, raw.toString(), sources, mapper, true));
+        output.put("displayed", review.revise().apply(raw.toString()));
         output.put("status", "collected");
     }
 }

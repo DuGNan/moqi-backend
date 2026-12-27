@@ -22,11 +22,12 @@ import com.dugnan.moqi.llm.LlmRole;
  * @date 2026-12-12
  * @description 按冻结的段落或句子编号保留有效修订，限制重试范围并合并结果。
  */
-public final class ParagraphEvidenceReview {
+public final class ParagraphEvidenceReview implements ChapterReplyGrounding.Review {
     public static final String POLICY_VERSION = "chapter-reply-policy-v11";
     public static final String TEMPLATE_VERSION = "chapter-reply-grounding-v5";
     public static final String SENTENCE_POLICY_VERSION = "chapter-reply-policy-v13";
-    public static final String SENTENCE_TEMPLATE_VERSION = "chapter-reply-grounding-v6";
+    public static final String SENTENCE_TEMPLATE_VERSION = "chapter-reply-grounding-v8";
+    private static final int MAX_RETRY_LOCATIONS = 4;
     private static final String CATEGORY = "类别";
     private static final String ACTION_SCOPE = "行动归属或范围";
     private static final String ACTION_ENDS = "。！？；.!?;";
@@ -39,10 +40,12 @@ public final class ParagraphEvidenceReview {
             "(?:^|(?<=[，,。！？!?；;\\r\\n]))\\h*(" + VIEW_INTRO + "[，,]?" + CLAUSE + ")"
                     + "(?:[，,]\\h*" + EXPLANATION + CLAUSE + ")?[，,。！？!?；;]?");
     private static final String SENTENCE_TASK = """
-            请逐句勘误。每处先引用能证明错误的原话，再说明冲突，最后给最小替换。换入后要通顺，保留其他动作和读感。只返回 JSON。
-            这是对构思的即时读感。“我信”“我读到了”并不宣称已经写成正文。作者的看法不能当作推翻读者不同判断的反证。
-            判断修饰的是事实还是感受。“关键不在迟到”没有否认迟到。“第一次让人觉得陌生”说的是读感，不能拿前面别的情节反驳。
-            资料没写、措辞不同或你有另一种读法，一概不改。只改说错的事，勿删掉周围的感受。没找到具体冲突就返回 {"修改":[]}。
+            逐句区分事实和读感。对具体事实，先在编号资料中找出讲同一个人、同一件事的原话，再比对人物、地点、时间、数量和动作。
+            对同一个问题，原文给出的答案和候选给出的答案不同，就是明确冲突。原文不必逐字否定错误答案。
+            核对当时谁知情，不能改换动作或补设经历来肯定原问题。资料没有提到、只写了别的经历或时点，都不构成反证。
+            若是对构思的即时读感，“我信”“我读到了”并不宣称已经写成正文。作者的看法不能当作推翻读者不同判断的反证。
+            “关键不在迟到”没有否认迟到。“第一次让人觉得陌生”说的是感受。
+            有冲突才改。引用原话，说明差异，只替换出错的词句，保留其他动作和读感。只返回 JSON。没有反证时返回 {"修改":[]}。
             """;
     private static final String SENTENCE_RULE = """
             核对与小说作者讨论时说到的事实。只有编号资料可作证。选段不全，未提及不等于相反。助手建议与未确认摘要只帮助理解指代。引用旧话不等于采纳，以作者最新纠正为准。
@@ -77,6 +80,7 @@ public final class ParagraphEvidenceReview {
     private final ReplyReviewTargets targets;
     private final Map<Integer, ChapterReplyGrounding.Edit> accepted = new LinkedHashMap<>();
     private final Set<Integer> pending = new LinkedHashSet<>();
+    private final List<String> retryLocations = new ArrayList<>();
     private final Set<Integer> retainedForOpinionOnly = new LinkedHashSet<>();
 
     public ParagraphEvidenceReview(String draft, List<LlmMessage> sources, ObjectMapper mapper) {
@@ -94,6 +98,7 @@ public final class ParagraphEvidenceReview {
         this.targets = ReplyReviewTargets.from(draft, bySentence);
     }
 
+    @Override
     public LlmRequest request(int outputTokens) {
         return ChapterReplyGrounding.buildRequest(sources, targets.numberedText(), outputTokens, false, true,
                 targets.bySentence() ? SENTENCE_RULE : RULE,
@@ -112,21 +117,29 @@ public final class ParagraphEvidenceReview {
         return List.copyOf(retainedForOpinionOnly);
     }
 
+    @Override
     public String retryInstructions() {
         String scope = pending.isEmpty() ? "重新核对原候选" : "只复核候选" + targets.field() + " " + pending.stream()
                 .map(String::valueOf).collect(Collectors.joining("、"));
         if (targets.bySentence()) {
-            return "。" + scope + "。按原句编号，逐字摘取错处和依据。只换错词，保留其他内容及标点。无误返回空修改数组。";
+            String reminder = pending.size() > 1
+                    ? "逐句核对这些编号。直接回答和理由分在两句时，两句都要查，若都与原文冲突就分别报错。" : "";
+            String locations = retryLocations.isEmpty() ? ""
+                    : String.join("", retryLocations) + "位置只供核对。请读原段重新判断是否有反证。";
+            return "。" + scope + "。" + locations + reminder
+                    + "按原句编号，逐字摘取错处和依据。只换错词，保留其他内容及标点。无误返回空修改数组。";
         }
         return "。" + scope + "。沿用原编号，勿重复已通过的修改。逐字引用候选局部原句与资料原文。"
                 + "若无反证则保留原句，返回空修改数组。";
     }
 
+    @Override
     public String apply(String raw) {
         JsonNode changes = ChapterReplyGrounding.parseChanges(raw, mapper);
         Set<Integer> allowed = Set.copyOf(pending);
         Set<Integer> locked = Set.copyOf(accepted.keySet());
         pending.clear();
+        retryLocations.clear();
         Set<Integer> seen = new LinkedHashSet<>();
         boolean unlocated = false;
         StructuredOutputException firstError = null;
@@ -169,7 +182,10 @@ public final class ParagraphEvidenceReview {
                 accepted.put(id, edit);
             } catch (StructuredOutputException invalid) {
                 accepted.remove(id);
-                pending.add(id);
+                boolean newlyPending = pending.add(id);
+                if (targets.bySentence() && newlyPending && pending.size() <= MAX_RETRY_LOCATIONS) {
+                    locateCitations(id, change);
+                }
                 if (firstError == null) {
                     firstError = invalid;
                 }
@@ -178,6 +194,7 @@ public final class ParagraphEvidenceReview {
         if (firstError != null) {
             if (unlocated) {
                 pending.clear();
+                retryLocations.clear();
             }
             throw firstError;
         }
@@ -189,6 +206,56 @@ public final class ParagraphEvidenceReview {
                 accepted.clear();
             }
             throw invalid;
+        }
+    }
+
+    /** 只提示已入模原话的唯一位置。禁止把模型输出拼入系统消息，重试仍须重新提交完整且有效的依据。 */
+    private void locateCitations(int id, JsonNode change) {
+        JsonNode citations = change.path(ChapterReplyGrounding.EVIDENCE);
+        if (!citations.isArray()) {
+            return;
+        }
+        boolean authorOnly = ChapterReplyGrounding.AUTHOR_BOUNDARY.equals(change.path(CATEGORY).asText());
+        int count = Math.min(citations.size(), MAX_RETRY_LOCATIONS);
+        for (int i = 0; i < count && retryLocations.size() < MAX_RETRY_LOCATIONS; i++) {
+            JsonNode citation = citations.get(i);
+            String quote = citation.path(ChapterReplyGrounding.QUOTE).textValue();
+            if (quote == null || quote.isBlank()) {
+                continue;
+            }
+            Location location = uniqueLocation(quote, authorOnly);
+            if (location != null && !location.matches(citation)) {
+                retryLocations.add("候选句 " + id + " 的第 " + (i + 1) + " 条引文只在资料 "
+                        + location.source() + " 段落 " + location.paragraph() + " 找到。");
+            }
+        }
+    }
+
+    private Location uniqueLocation(String quote, boolean authorOnly) {
+        Location found = null;
+        for (int i = 0; i < sources.size(); i++) {
+            LlmMessage source = sources.get(i);
+            boolean eligibleWorkSource = !authorOnly && source.role() == LlmRole.SYSTEM;
+            if (source.role() != LlmRole.USER && !eligibleWorkSource) {
+                continue;
+            }
+            List<String> paragraphs = ChapterReplyGrounding.paragraphs(source.content());
+            for (int j = 0; j < paragraphs.size(); j++) {
+                if (paragraphs.get(j).contains(quote)) {
+                    if (found != null) {
+                        return null;
+                    }
+                    found = new Location(i + 1, j + 1);
+                }
+            }
+        }
+        return found;
+    }
+
+    private record Location(int source, int paragraph) {
+        private boolean matches(JsonNode citation) {
+            return source == citation.path(ChapterReplyGrounding.SOURCE).asInt()
+                    && paragraph == citation.path(ChapterReplyGrounding.PARAGRAPH).asInt();
         }
     }
 

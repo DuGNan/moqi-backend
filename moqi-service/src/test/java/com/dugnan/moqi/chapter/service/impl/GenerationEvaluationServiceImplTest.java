@@ -30,8 +30,9 @@ import com.dugnan.moqi.chapter.mapper.ChapterGenerationRevisionCandidateMapper;
 import com.dugnan.moqi.chapter.mapper.ChapterGenerationSceneMapper;
 import com.dugnan.moqi.chapter.service.GenerationRetryMetadataResolver;
 import com.dugnan.moqi.chapter.service.GenerationRetryMetadataResolver.RetryMetadata;
-import com.dugnan.moqi.context.entity.StoryContextSnapshotEntity;
 import com.dugnan.moqi.common.exception.BusinessException;
+import com.dugnan.moqi.context.StoryToolJournal;
+import com.dugnan.moqi.context.entity.StoryContextSnapshotEntity;
 import com.dugnan.moqi.context.mapper.StoryContextSnapshotMapper;
 import com.dugnan.moqi.sourcechain.entity.ChapterAssetSourceSnapshotEntity;
 import com.dugnan.moqi.sourcechain.mapper.ChapterAssetSourceSnapshotMapper;
@@ -44,6 +45,24 @@ import com.dugnan.moqi.planning.mapper.ScenePlanVersionMapper;
  * @description 验证正文评价的冻结来源越权拒绝和来源过期保护。
  */
 class GenerationEvaluationServiceImplTest {
+
+    @Test
+    void bindsOnlyNewIndependentWholeChapterReportsToTheirPersistedTask() {
+        Fixture fixture = new Fixture();
+        StoryToolJournal journal = mock(StoryToolJournal.class);
+        fixture.service.setToolJournal(journal);
+        var report = fixture.createReport("{\"chapterGenerationBrief\":{\"fingerprint\":\"brief-a\"}}",
+                fixture.context("context-a", "{\"facts\":[]}"));
+        verify(journal).bind(StoryToolJournal.evaluation(9L), report.getWorkId(), 12L, 8L,
+                report.getInputFingerprint());
+
+        Fixture automatic = new Fixture();
+        StoryToolJournal automaticJournal = mock(StoryToolJournal.class);
+        automatic.service.setToolJournal(automaticJournal);
+        automatic.createReport("{\"chapterGenerationBrief\":{\"fingerprint\":\"brief-b\"}}",
+                automatic.context("context-b", "{\"facts\":[]}"), true);
+        org.mockito.Mockito.verifyNoInteractions(automaticJournal);
+    }
 
     @Test
     void resolvesWholeChapterAssetSnapshotToRealStoryContextId() {
@@ -601,6 +620,11 @@ class GenerationEvaluationServiceImplTest {
         private ChapterGenerationEvaluationReportEntity createReport(
                 String basisSnapshot,
                 StoryContextSnapshotEntity contextSnapshot) {
+            return createReport(basisSnapshot, contextSnapshot, false);
+        }
+
+        private ChapterGenerationEvaluationReportEntity createReport(
+                String basisSnapshot, StoryContextSnapshotEntity contextSnapshot, boolean automatic) {
             currentGeneration = generation();
             currentGeneration.setBasisSnapshotJson(basisSnapshot);
             currentGeneration.setSourceSnapshotId(21L);
@@ -629,7 +653,11 @@ class GenerationEvaluationServiceImplTest {
                             "deterministic_check", null, null, null, null, null, null));
             service.setAgentRuntime(runtime);
 
-            service.create(12L, 3L, new CreateEvaluationRequest(null, "quality-create"));
+            if (automatic) {
+                service.createAutomatic(12L, 3L);
+            } else {
+                service.create(12L, 3L, new CreateEvaluationRequest(null, "quality-create"));
+            }
             return inserted.get();
         }
 

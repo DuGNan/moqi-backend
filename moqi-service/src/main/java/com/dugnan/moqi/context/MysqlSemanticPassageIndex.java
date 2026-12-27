@@ -31,6 +31,7 @@ import com.dugnan.moqi.release.mapper.PublishedPassageEmbeddingMapper;
 import com.dugnan.moqi.release.mapper.PublishedPassageEmbeddingMapper.Embedding;
 import com.dugnan.moqi.release.mapper.PublishedPassageEmbeddingMapper.Missing;
 import com.dugnan.moqi.release.mapper.PublishedPassageEmbeddingMapper.VectorRow;
+import com.dugnan.moqi.release.mapper.StoryToolMapper.Scope;
 
 /**
  * @author dgn
@@ -42,6 +43,7 @@ public class MysqlSemanticPassageIndex implements SemanticPassageIndex {
     private static final Logger LOGGER = LoggerFactory.getLogger(MysqlSemanticPassageIndex.class);
     private static final int BATCH_SIZE = 32;
     private static final int FOREGROUND_LIMIT = 512;
+    private static final int LOOKUP_VECTOR_LIMIT = 4096;
     private static final long BUDGET_NANOS = Duration.ofSeconds(6).toNanos();
     private static final int CACHE_LIMIT = 256;
     private static final double MIN_SIMILARITY = 0.18;
@@ -110,6 +112,32 @@ public class MysqlSemanticPassageIndex implements SemanticPassageIndex {
                     rank(vector, visible), visible.get(0).releaseId());
         } catch (RuntimeException failure) {
             warn(workId, chapterNo, model, failure);
+            return degraded(model, query);
+        }
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public Result searchExisting(Scope scope, String query, LlmCallContext context, Duration timeout) {
+        var available = configs.findAvailableEmbeddingConfig();
+        if (available.isEmpty() || query.isBlank()) {
+            return Result.unconfigured();
+        }
+        LlmExecutionConfig config = available.get();
+        String model = modelKey(config);
+        try {
+            List<VectorRow> rows = mapper.frozenVectors(scope.workId(), scope.maxChapterNo(), scope.releaseId(), model);
+            if (rows.isEmpty() || rows.size() > LOOKUP_VECTOR_LIMIT) {
+                return Result.unconfigured();
+            }
+            var request = new LlmEmbeddingRequest(List.of(query), null, timeout);
+            var response = providers.createObserved(config, context).embed(request);
+            float[] vector = Float16VectorCodec.normalize(response.embeddings().get(0));
+            return new Result(new SemanticSummary("active", model, rows.size(), 0, query),
+                    rank(vector, rows), scope.releaseId());
+        } catch (RuntimeException failure) {
+            // 索引读取超时、向量无效或供应商不可用时仍保留本轮已取得的词法候选。
+            warn(scope.workId(), scope.maxChapterNo(), model, failure);
             return degraded(model, query);
         }
     }

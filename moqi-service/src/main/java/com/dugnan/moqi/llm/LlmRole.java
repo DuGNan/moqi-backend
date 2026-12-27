@@ -12,6 +12,6 @@ public enum LlmRole {
     USER,
     /** 助手历史消息。 */
     ASSISTANT,
-    /** 工具消息扩展值，当前真实 Provider 不执行工具。 */
+    /** 由服务端执行并与助手调用关联的查询结果。 */
     TOOL
 }

@@ -48,6 +48,7 @@ import com.dugnan.moqi.common.api.ErrorCode;
 import com.dugnan.moqi.common.api.PublicFailure;
 import com.dugnan.moqi.common.api.PublicFailureFactory;
 import com.dugnan.moqi.common.exception.BusinessException;
+import com.dugnan.moqi.context.StoryToolJournal;
 import com.dugnan.moqi.context.entity.StoryContextSnapshotEntity;
 import com.dugnan.moqi.context.mapper.StoryContextSnapshotMapper;
 import com.dugnan.moqi.planning.PlanningModels.ScenePlanContent;
@@ -68,6 +69,7 @@ public class GenerationEvaluationServiceImpl implements GenerationEvaluationServ
     public static final String RULESET_VERSION = "whole-chapter-rules-v2";
     public static final String EVALUATOR_VERSION = "whole-chapter-evaluator-v4";
     private static final String LOCAL_USER = "local-user";
+    private static final String AUTOMATIC_PREFIX = "automatic:";
     private static final String STATUS_QUEUED = "queued";
     private static final String STATUS_READY = "ready";
     private static final String STATUS_CANCELED = "canceled";
@@ -101,6 +103,7 @@ public class GenerationEvaluationServiceImpl implements GenerationEvaluationServ
     private final ChapterAssetSourceSnapshotMapper assetSourceSnapshotMapper;
     private final ScenePlanVersionMapper scenePlanVersionMapper;
     private final GenerationRetryMetadataResolver retryMetadataResolver;
+    private StoryToolJournal toolJournal;
 
     public GenerationEvaluationServiceImpl(ChapterGenerationMapper generationMapper,
             ChapterGenerationSceneMapper sceneMapper, ChapterGenerationEvaluationReportMapper reportMapper,
@@ -126,6 +129,11 @@ public class GenerationEvaluationServiceImpl implements GenerationEvaluationServ
     @Autowired
     public void setAgentRuntime(@Lazy AgentRuntime agentRuntime) {
         this.agentRuntime = agentRuntime;
+    }
+
+    @Autowired
+    void setToolJournal(StoryToolJournal toolJournal) {
+        this.toolJournal = toolJournal;
     }
 
     @Override
@@ -161,6 +169,10 @@ public class GenerationEvaluationServiceImpl implements GenerationEvaluationServ
         taskMapper.insert(task);
         ChapterGenerationEvaluationReportEntity report = insertReport(generation, scene, frozenSource,
                 request.idempotencyKey(), task.getId(), 0);
+        if (toolJournal != null && scene == null && !request.idempotencyKey().startsWith(AUTOMATIC_PREFIX)) {
+            toolJournal.bind(StoryToolJournal.evaluation(report.getId()), report.getWorkId(), report.getChapterId(),
+                    task.getId(), report.getInputFingerprint());
+        }
         AgentRunView run = agentRuntime.start(new StartAgentRunCommand(LOCAL_USER, generation.getWorkId(), chapterId,
                 WORKFLOW_TYPE, request.idempotencyKey(), generation.getVersion().longValue(),
                 Map.of("reportId", report.getId()), task.getId()));
@@ -235,7 +247,8 @@ public class GenerationEvaluationServiceImpl implements GenerationEvaluationServ
     }
 
     private String automaticKey(String content) {
-        return "automatic:" + hash(content == null ? "" : content) + ":" + RULESET_VERSION + ":" + EVALUATOR_VERSION;
+        return AUTOMATIC_PREFIX + hash(content == null ? "" : content)
+                + ":" + RULESET_VERSION + ":" + EVALUATOR_VERSION;
     }
 
     @Override
@@ -785,6 +798,14 @@ public class GenerationEvaluationServiceImpl implements GenerationEvaluationServ
             JsonNode content = objectMapper.readTree(report.getSourceSnapshotJson());
             java.util.Set<String> result = new LinkedHashSet<>();
             collectSourceIds(content, result);
+            if (toolJournal != null && report.getAgentRunId() != null) {
+                var history = toolJournal.read(StoryToolJournal.evaluation(report.getId()),
+                        report.getWorkId(), report.getChapterId());
+                if (history != null) {
+                    history.evidence(StoryToolJournal.Stage.EVALUATION)
+                            .forEach(source -> result.add(source.sourceId()));
+                }
+            }
             return java.util.Set.copyOf(result);
         } catch (Exception exception) {
             throw new BusinessException(ErrorCode.INTERNAL_ERROR, "冻结上下文快照无法读取", exception);

@@ -1,14 +1,138 @@
 import json
+from pathlib import Path
+import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from run import audit_state, discussion, freeze_generation_evidence, linked_calls
+from run import (EvidenceUnavailable, audit_state, checker_probe, discussion, freeze_generation_evidence,
+                 linked_calls, read)
 from prepare import FixtureDatabase, require_same_world
-from trace import bounded_revision_trace, evaluation_traces, exact_mentions, frozen_ranking, output_pair
+from trace import (bounded_revision_trace, diagnostic_trace, evaluation_traces, exact_mentions, frozen_ranking,
+                   output_pair, task_trace, tool_trace)
 from score import aggregate, check_isolation, claims_count, evidence_score, score
 
 
 class EvidenceTest(unittest.TestCase):
+    def test_checker_trace_requires_matching_mode_and_actual_template(self):
+        db = Mock()
+        manifest = {"namespace":"isolated", "arm":"B", "configuration":{"checkerMode":"sentence"}}
+        diag = {"metadata":{"modelCallId":9}, "template":"chapter-reply-grounding-v6"}
+        record = {"diagnostic":diag, "probe":"N14.1"}
+        self.assertEqual("unobservable", diagnostic_trace(db, record, manifest)["status"])
+        db.query.assert_not_called()
+        diag["checkerMode"] = "sentence"
+        db.query.return_value = json.dumps({"callId":9,"template":"chapter-reply-grounding-v3"})
+        self.assertEqual("unobservable", diagnostic_trace(db, record, manifest)["status"])
+        db.query.return_value = json.dumps({"callId":9,"template":diag["template"]})
+        result = diagnostic_trace(db, record, manifest)
+        self.assertEqual("observed", result["status"])
+        self.assertEqual("sentence", result["checkerMode"])
+
+    def test_checker_mode_changes_neither_the_candidate_nor_the_allowed_sources(self):
+        suite = {"sources": [{"id": "local", "role": "published", "text": "只写了借宿。"},
+                             {"id": "hidden", "role": "published", "text": "未入选的真值。"}]}
+        probe = {"checkOnlySources": ["local"], "truthFacts": ["hidden"], "candidate": "待核实的候选。"}
+        model = {"activeModel": "model", "provider": "provider", "configVersion": 2}
+        for mode in ("legacy", "sentence"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as folder:
+                output = Path(folder)
+                jar = output / "backend.jar"
+                jar.touch()
+                mapping = {"checkerJar": str(jar), "database": "moqi_qa_207"}
+                if mode == "sentence":
+                    mapping["configuration"] = {"checkerMode": mode}
+                record = {"probe": "N14.1"}
+                with patch("run.run_diagnostic", return_value={"status":"collected", "checkerMode":mode}) as call:
+                    checker_probe(suite, probe, record, Mock(), "key", mapping, model, output, 60)
+                request = read(call.call_args.args[2])
+                self.assertEqual(mode, request.get("checkerMode", "legacy"))
+                self.assertEqual(probe["candidate"], request["candidate"])
+                self.assertEqual([{"role":"SYSTEM", "text":"只写了借宿。"}], request["sources"])
+                self.assertNotIn("hidden", json.dumps(request))
+                mapping["configuration"] = {"checkerMode": "legacy" if mode == "sentence" else "sentence"}
+                with self.assertRaisesRegex(EvidenceUnavailable, "frozen diagnostic"):
+                    checker_probe(suite, probe, record, Mock(), "key", mapping, model, output, 60)
+
+    def test_checker_rejects_unrecognized_mode_before_paid_call(self):
+        with tempfile.TemporaryDirectory() as folder, patch("run.run_diagnostic") as call:
+            jar = Path(folder) / "backend.jar"
+            jar.touch()
+            mapping = {"checkerJar": str(jar), "configuration": {"checkerMode": "unrecognized"}}
+            with self.assertRaisesRegex(EvidenceUnavailable, "unknown checker mode"):
+                checker_probe({"sources":[]}, {"checkOnlySources":[]}, {"probe":"N14.1"}, Mock(),
+                              "key", mapping, {}, Path(folder), 60)
+            call.assert_not_called()
+
+    def test_fixture_binds_current_release_to_published_revision(self):
+        db = Mock()
+        db.query.side_effect = ["", "7"]
+        src = {"chapter": 1, "role": "published", "text": "正文"}
+        self.assertEqual(7, FixtureDatabase.world(db, "QA207-new", [src], [1], set()))
+        sql = db.query.call_args.args[0]
+        self.assertIn("VALUES(@w,1,'current',1,", sql)
+        self.assertIn("(@w,@ch,1,'manual','published',", sql)
+
+    def test_reuse_rejects_fixture_without_current_release(self):
+        db = Mock()
+        db.query.side_effect = ["7", "0"]
+        with self.assertRaisesRegex(ValueError, "current release"):
+            FixtureDatabase.world(db, "QA207-old", [], [], set())
+        self.assertIn("release_status='current'", db.query.call_args.args[0])
+        self.assertIn("w.current_story_release_id", db.query.call_args.args[0])
+
+    def test_tool_qa_requires_a_dedicated_database_and_commit_suffix(self):
+        args = Mock(mysql="mysql", mysql_user="root", mysql_login_path=None, mysql_port=3306)
+        with patch.object(FixtureDatabase, "query", return_value="moqi_qa_225_4f7b8fd") as query:
+            for name in ("moqi_dev", "moqi_qa_225", "moqi_qa_225_invalid", "moqi_qa_225_4f7b8fd;"):
+                args.database = name
+                with self.assertRaises(ValueError):
+                    FixtureDatabase(args)
+            query.assert_not_called()
+            args.database = "moqi_qa_225_4f7b8fd"
+            FixtureDatabase(args)
+            query.assert_called_once_with("SELECT DATABASE()")
+
+    def test_tool_trace_keeps_attempts_and_rejects_cross_scope_or_broken_links(self):
+        db = Mock()
+        scope = {"workId": 5, "chapterId": 19, "releaseId": 7, "maxChapterNo": 3}
+        rows = [
+            {"version": 1, "hash": "a", "entry": {"scope": scope, "parent": "original", "stage": "SCOPE"}},
+            {"version": 2, "hash": "b", "entry": {"scope": scope, "parent": "a", "stage": "CHECK",
+                                                   "status": "reserved"}},
+            {"version": 3, "hash": "c", "callId": 31, "logicalId": "lookup",
+             "entry": {"scope": scope, "parent": "b", "stage": "CHECK", "modelCallId": 31,
+                       "logicalId": "lookup", "steps": [{"status": "denied"}]}}
+        ]
+
+        def inspect(events):
+            db.query.return_value = "\n".join(json.dumps(row) for row in events)
+            return tool_trace(db, 5, 19, "reply", [10, 20], "original", "c")
+
+        self.assertEqual(rows, inspect(rows)["events"])
+        self.assertIn("story-tools-v1:reply:10:20", db.query.call_args.args[0])
+        self.assertEqual("invalid", inspect(rows[:2])["status"])
+        self.assertEqual("invalid", inspect([rows[0], rows[2]])["status"])
+        self.assertEqual("invalid", inspect(rows[:2] + [dict(rows[2], callId=81)])["status"])
+        self.assertEqual("unobservable", inspect([])["status"])
+        scope["workId"] = 9
+        self.assertNotIn("events", inspect(rows))
+
+    def test_new_reply_policy_requires_the_exact_compiled_call_and_separates_original_ranking(self):
+        db = Mock()
+        binding = {"workId": 5, "chapterId": 19}
+        audit = {"generationCallId": 32, "generationRequest": {"messages": [{"content": "补查证据"}]}}
+        generation = "31\tchapter-reply-policy-v13\tsucceeded"
+        db.query.return_value = generation
+        self.assertEqual("unobservable", task_trace(db, 10, binding, "generate_reply", [], audit)["status"])
+        audit["generationCallId"] = 31
+        frozen = {"items": [], "retrieval": {"top5": []}}
+        db.query.side_effect = [generation, "2\toriginal\t40\t" + json.dumps(frozen), ""]
+        trace = task_trace(db, 10, binding, "generate_reply", [{"text": "补查证据", "id": "a"}], audit)
+        self.assertEqual("observed", trace["rankStatus"])
+        self.assertEqual([], trace["matchedExactSourceTexts"])
+        self.assertEqual(audit["generationRequest"], trace["compiledRequest"])
+        self.assertEqual("absent", trace["toolTrace"]["status"])
+
     def test_frozen_rank_is_independent_of_the_final_model_items(self):
         self.assertEqual("unobservable", frozen_ranking({"items":[]})["rankStatus"])
         self.assertEqual("observed", frozen_ranking({"retrieval":{"top5":[]}})["rankStatus"])
@@ -103,6 +227,15 @@ class EvidenceTest(unittest.TestCase):
                "probes":{"N01.1":{"workId":1}}}
         with self.assertRaises(ValueError):
             check_isolation(arm,dict(arm,arm="B",namespace="second",apiBase="http://localhost:18200"))
+
+    def test_checker_comparison_must_use_the_same_mode_in_both_arms(self):
+        old = {"arm":"A", "namespace":"first", "database":"qa", "probes":{"N14.1":{}}}
+        new = dict(old, arm="B", namespace="second", configuration={"checkerMode":"sentence"})
+        with self.assertRaisesRegex(ValueError, "checker mode"):
+            check_isolation(old, new)
+        check_isolation(dict(old, configuration={"checkerMode":"sentence"}), new)
+        check_isolation(old, dict(new, configuration={"checkerMode":"legacy"}))
+        check_isolation(old, new, compare_checker=False)
 
     def test_discussion_state_readback(self):
         before = {"formal":{"version":1},"candidateIds":[],"visibleGenerationIds":[]}

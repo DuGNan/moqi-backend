@@ -55,7 +55,7 @@ final class ObservedLlmProvider implements LlmProvider {
             observationService.succeed(call.getId(), metadata, elapsedMillis(started));
             return response == null
                     ? null
-                    : new LlmResponse(response.content(), response.structuredContent(), metadata);
+                    : new LlmResponse(response.content(), response.structuredContent(), metadata, response.toolCalls());
         } catch (RuntimeException exception) {
             observationService.fail(call.getId(), exception, elapsedMillis(started));
             throw exception;
