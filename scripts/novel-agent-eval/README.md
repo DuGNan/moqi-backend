@@ -297,3 +297,36 @@ if ($LASTEXITCODE) { throw '记忆专项回归失败' }
 ### 产品边界
 
 ConversationController 的章节讨论按会话取历史。ProseObjectConversationController 提供正文对象历史和重开操作，ProseConversationMemoryService 按会话压缩，SelectionAssistanceServiceImpl 使用摘要或冻结历史。旧混合来源中的助手引用须按原角色复核，产品侧继承风险另行处理。实际新开会话后旧决定的可见性、真实模型成绩和人工验收仍需独立证据。
+
+## #238 事实一致性与叙事承诺（修订 2）
+
+从后端仓库根目录运行。先指定总仓路径和本次新建的证据目录。默认只读公开夹具，不启动服务、数据库或模型。
+
+```powershell
+$env:MOQI_SUITE_ROOT = (Resolve-Path -LiteralPath $root).Path
+$env:MOQI_BACKEND_ROOT = (Get-Location).Path
+$cases = Join-Path $env:MOQI_SUITE_ROOT 'docs/评测/事实与承诺专项/v1'
+$runner = 'scripts/novel-agent-eval/narrative_run.py'
+python -E -S -B -X utf8 $runner $cases > "$out/report.json"
+python -E -S -B -X utf8 $runner $cases --replay "$out/report.json" > "$out/replayed.json"
+Get-FileHash -LiteralPath "$out/report.json","$out/replayed.json"
+python -I -S -B -X utf8 -m unittest discover -s scripts/novel-agent-eval -p 'test_narrative*.py' -v
+```
+
+可按需增加下列参数。可选证据未启用时报告为空，相关测试跳过。集成回归去掉测试文件过滤条件，并按各专项说明提供其受控材料。
+
+- `--qa $qa` 指向受控 qa-artifacts 根目录。复核 #206、#207、#220 原件、尝试、版本与轨迹，复跑也要传同一路径。测试设置 MOQI_QA_ROOT 和 MOQI_NARRATIVE_ARCHIVE=1。历史结果按批次、独立检查、自然生成、规划分开。N19 的 passages 依次定位正式正文证据和待判续章片段，按 UTF-16 码元取原文后计算 UTF-8 摘要。
+- `--jar $jar --output $fresh` 使用本次 Maven 构建的 moqi-start 可执行包和全新目录。测试另设 MOQI_NARRATIVE_OUTPUT 为尚不存在的目录。JDK 17 及以上编译 NarrativeProbe，在本地调用 ChapterReplyGrounding 的编号请求与修订应用。先按 plan.probe 核对外层包与所有嵌套依赖的文件名和内容，忽略 ZIP 时间和压缩差异，另记原始包摘要。构建不符时停止加载。完整 SYSTEM、USER、选段、候选、展示、拒绝类别及原因须与独立预期一致。范围是原两组的 18 条编号响应。更换 JDK、依赖或主干使内容变化时需单独复核新构建，禁止用当前运行结果覆盖旧基线。仅覆盖注入原包的解析应用，不能据此判断真实模型或讨论路由行为。
+- `--batch $file --batch-sha $digest` 接受受控外部诊断，提供独立保存的原始文件小写 SHA-256。UTF-8 JSON 顶层只含 planSha256、records，形状及顺序见离线报告 offline.records。外部观察只写入 externalDiagnostics，不能转成真实成绩。--replay 只读取冻结记录。另行传入的批次、受控档案和 Java 探针会重新核验。含原始内容的报告留在受控区。
+
+### 数据边界与缺测
+
+原组 offline 按 24 条真假回答、18 条检查和 32 个章节位置登记。independent 只读 challenge.json，单列 12 条预写回答和 9 条检查，与原组分母隔离。expectedMismatches 用于定位预期偏差。外部诊断沿用原组计划，不能代替独立样本或产品采集。
+
+1. pairs 按 caseId 保存 attempts。只把 narrative_pairs.material 返回的第三项交给答题者。每次原样留存 request。answered 保存原始 JSON 字符串 raw，包含 label 和 quote。timeout、refused、call_failed 保存错误 error，可在本试次按序重试。缺测使用空数组，禁止以重试覆盖已答结果。
+2. checks 绑定可见来源和 candidate。生成路径先留 generation 原文或失败，检查 attempts 逐次保留错误或 raw 与 displayed。结果必须能从编号修改复算。脚本只接受本批限定协议与精确登记的断言。相反主张可以并存，未登记片段单列待审。sent 分开列出预登记、已执行、未测和未决，pairedChanges 只描述可配对子集。事实改对、有效依据、撤回无据断言、误删及改坏分别核对。
+3. chains 按故事、臂和章排列，保留失败以及正式版本。adopted 为空时 readback 也为空。非空时用 narrative_chains.fingerprint 绑定除 readback 外的完整行，previous 连接同臂最近一次正式采纳回执。中间的空缺不能替换正式版本或免除后续的角色校验。摘要只用于核对一致性。模拟采纳、作者身份声明及外部自报数据均无真实验收资格。
+
+### 产品复核入口
+
+独立检查沿用 NovelAgentChecker，章节讨论的实际选段和复核分支仍需另行采集。整章生成使用 POST /api/chapters/{chapterId}/generations，在该路径下按生成 ID 关联 evaluation-reports 和 bounded-revisions。正式采纳使用 POST /api/generations/{generationId}/accept。只在经授权的隔离作品核验真实调用、重试和采纳前后读回。候选修订、伏笔提醒及仅存在于规划中的目标不能替代正文或作者决策。
